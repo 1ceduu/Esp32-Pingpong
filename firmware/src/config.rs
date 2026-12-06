@@ -21,3 +21,10 @@ pub const OLED_I2C_ADDR: u8 = 0x3C;
 
 /// Target frame duration in microseconds (33,333 us = 30 FPS).
 pub const FRAME_TIME_MICROS: u64 = 33_333;
+
+/// USB-to-UART0 baud rate for Web Serial browser display mode.
+pub const UART_BAUD_RATE: u32 = 115_200;
+
+/// While displaying on OLED, emit a lightweight status frame every N ticks (~3 Hz)
+/// so a connected browser stays informed of the active display target.
+pub const OLED_HEARTBEAT_INTERVAL_FRAMES: u32 = 10;

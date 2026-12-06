@@ -10,9 +10,9 @@ use embedded_graphics::{
 };
 
 use crate::game::{
-    Game, GameMode, GameState, PauseOption, ResumeState, Server, Winner, BALL_SIZE, LEFT_PADDLE_X,
-    PADDLE_HEIGHT, PADDLE_WIDTH, PLAY_BOTTOM, PLAY_TOP, RIGHT_PADDLE_X, SCREEN_HEIGHT,
-    SCREEN_WIDTH,
+    DisplayTarget, Game, GameState, PauseOption, ResumeState, Server, TitleOption, Winner,
+    BALL_SIZE, LEFT_PADDLE_X, PADDLE_HEIGHT, PADDLE_WIDTH, PLAY_BOTTOM, PLAY_TOP, RIGHT_PADDLE_X,
+    SCREEN_HEIGHT, SCREEN_WIDTH,
 };
 
 /// Renders the current [`Game`] frame onto any 128x64 monochrome [`DrawTarget`].
@@ -61,30 +61,42 @@ where
 
     Text::with_text_style(
         "ESP32 PONG",
-        Point::new(SCREEN_WIDTH / 2, 5),
+        Point::new(SCREEN_WIDTH / 2, 3),
         title_style,
         centered,
     )
     .draw(display)?;
 
-    let ai_label = if game.mode() == GameMode::OnePlayerAi {
+    let selected = game.title_option();
+    let ai_label = if selected == TitleOption::OnePlayerAi {
         "> 1P vs AI"
     } else {
         "  1P vs AI"
     };
-    let two_p_label = if game.mode() == GameMode::TwoPlayer {
+    let two_p_label = if selected == TitleOption::TwoPlayer {
         "> 2P LOCAL"
     } else {
         "  2P LOCAL"
     };
+    let display_label = match (
+        selected == TitleOption::SwitchDisplay,
+        game.display_target(),
+    ) {
+        (true, DisplayTarget::Oled) => "> BROWSER",
+        (false, DisplayTarget::Oled) => "  BROWSER",
+        (true, DisplayTarget::Browser) => "> OLED",
+        (false, DisplayTarget::Browser) => "  OLED",
+    };
 
-    Text::with_baseline(ai_label, Point::new(28, 25), menu_style, Baseline::Top).draw(display)?;
-    Text::with_baseline(two_p_label, Point::new(28, 38), menu_style, Baseline::Top)
+    Text::with_baseline(ai_label, Point::new(28, 20), menu_style, Baseline::Top).draw(display)?;
+    Text::with_baseline(two_p_label, Point::new(28, 30), menu_style, Baseline::Top)
+        .draw(display)?;
+    Text::with_baseline(display_label, Point::new(28, 40), menu_style, Baseline::Top)
         .draw(display)?;
 
     Text::with_text_style(
-        "PAUSE / P2: START",
-        Point::new(SCREEN_WIDTH / 2, 52),
+        "PAUSE / P2: OK",
+        Point::new(SCREEN_WIDTH / 2, 53),
         hint_style,
         centered,
     )

@@ -10,9 +10,10 @@ Supports both **1-Player vs AI** and **2-Player Local** modes at a steady **30 F
 
 ```text
 .
-├── pong-core/          # Pure no_std game engine, physics, AI & embedded-graphics renderer (host-testable)
-├── firmware/           # Bare-metal ESP32 binary (esp-hal + ssd1306) + Wokwi simulator config
-├── .vscode/            # Recommended extensions, rust-analyzer settings & build/flash tasks
+├── pong-core/          # Pure no_std game engine, physics, AI, protocol & OLED renderer (host-testable)
+├── firmware/           # Bare-metal ESP32 binary (esp-hal + ssd1306 + UART0) + Wokwi simulator config
+├── web/                # Self-contained laptop Browser Display web app (Web Serial + smooth Canvas)
+├── .vscode/            # Recommended extensions, rust-analyzer settings & build/flash/web tasks
 └── .github/workflows/  # Automated CI for formatting, Clippy, and pong-core tests
 ```
 
@@ -56,8 +57,15 @@ Uses the ESP32's built-in internal pull-up resistors (`Pull::Up`), so **no exter
 ## Controls & Gameplay
 
 - **Title Screen**:
-  - Press **P1 Up** / **P1 Down** to select `1P vs AI` or `2P LOCAL`.
-  - Press **Pause**, **P2 Up**, **P2 Down**, or **P1 Up + P1 Down together** to start.
+  - Press **P1 Up** / **P1 Down** to select `1P vs AI`, `2P LOCAL`, or **`BROWSER`** (3rd option).
+  - Press **Pause**, **P2 Up**, **P2 Down**, or **P1 Up + P1 Down together** to confirm.
+  - Selecting **`BROWSER`** powers off the OLED display and streams the match over USB Serial to your laptop browser (turning the ESP32 into a hardware controller).
+- **Browser Display Mode (`web/index.html`)**:
+  - Serve the `web/` folder locally (`python -m http.server 8080 --directory web`, or run the VS Code task `web: Serve Browser Display (localhost:8080)`) and open `http://localhost:8080` in Chrome or Edge.
+  - Click **Connect ESP32**, pick the ESP32 COM port, and select **`BROWSER`** on the ESP32 Title screen.
+  - Renders smoothly at your monitor's native refresh rate (60–144+ Hz) using sub-pixel interpolation, with Table Tennis / Classic OLED themes and optional Web Audio sound effects.
+  - Click **Revert to OLED Display** in the browser (or select `REVERT TO OLED` on the Title screen using the ESP32 buttons) at any time to switch back to the OLED.
+  - *(Note: close `espflash` serial monitor before connecting in Chrome/Edge, since only one app can hold a COM port at a time.)*
 - **In-Game (Table Tennis Rules)**:
   - First player to **11 points** wins (with at least a 2-point lead).
   - **Deuce (10–10)**: When tied at `10 - 10`, the game enters deuce (`DEUCE` shown on screen) and continues until one player leads by **2 points**, capped at **21 points** (first to 21 wins immediately even at `21 - 20`).

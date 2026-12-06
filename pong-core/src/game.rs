@@ -28,7 +28,7 @@ pub const MAX_SCORE: u8 = 21;
 pub const SERVES_PER_TURN: u8 = 2;
 
 /// Fixed-point sub-pixel scale (4 fractional bits: 1 px = 16 units).
-const FP_SCALE: i32 = 16;
+pub const FP_SCALE: i32 = 16;
 
 const PLAY_TOP_FP: i32 = PLAY_TOP * FP_SCALE;
 const PLAY_BOTTOM_FP: i32 = PLAY_BOTTOM * FP_SCALE;
@@ -54,6 +54,30 @@ const GAME_OVER_LOCKOUT_FRAMES: u8 = 18; // ~0.6 s
 pub enum GameMode {
     OnePlayerAi,
     TwoPlayer,
+}
+
+/// Active display output target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayTarget {
+    Oled,
+    Browser,
+}
+
+impl DisplayTarget {
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Oled => Self::Browser,
+            Self::Browser => Self::Oled,
+        }
+    }
+}
+
+/// Selectable rows on the Title screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleOption {
+    OnePlayerAi,
+    TwoPlayer,
+    SwitchDisplay,
 }
 
 /// Winner of a finished match.
@@ -138,6 +162,8 @@ impl InputState {
 pub struct Game {
     state: GameState,
     mode: GameMode,
+    display_target: DisplayTarget,
+    title_option: TitleOption,
     left_score: u8,
     right_score: u8,
     initial_server: Server,
@@ -159,7 +185,7 @@ impl Default for Game {
 }
 
 impl Game {
-    /// Creates a new game starting on the Title screen.
+    /// Creates a new game starting on the Title screen using the local OLED display.
     pub fn new() -> Self {
         let center_paddle_y_fp = Self::centered_paddle_y_fp();
         let (center_ball_x_fp, center_ball_y_fp) = Self::centered_ball_fp();
@@ -167,6 +193,8 @@ impl Game {
         Self {
             state: GameState::Title,
             mode: GameMode::OnePlayerAi,
+            display_target: DisplayTarget::Oled,
+            title_option: TitleOption::OnePlayerAi,
             left_score: 0,
             right_score: 0,
             initial_server: Server::Left,
@@ -188,6 +216,18 @@ impl Game {
 
     pub const fn mode(&self) -> GameMode {
         self.mode
+    }
+
+    pub const fn display_target(&self) -> DisplayTarget {
+        self.display_target
+    }
+
+    pub fn set_display_target(&mut self, target: DisplayTarget) {
+        self.display_target = target;
+    }
+
+    pub const fn title_option(&self) -> TitleOption {
+        self.title_option
     }
 
     pub const fn left_score(&self) -> u8 {
@@ -240,8 +280,24 @@ impl Game {
         self.right_paddle_y_fp / FP_SCALE
     }
 
+    pub const fn left_paddle_y_fp(&self) -> i32 {
+        self.left_paddle_y_fp
+    }
+
+    pub const fn right_paddle_y_fp(&self) -> i32 {
+        self.right_paddle_y_fp
+    }
+
     pub const fn ball_pos(&self) -> (i32, i32) {
         (self.ball_x_fp / FP_SCALE, self.ball_y_fp / FP_SCALE)
+    }
+
+    pub const fn ball_pos_fp(&self) -> (i32, i32) {
+        (self.ball_x_fp, self.ball_y_fp)
+    }
+
+    pub const fn ball_vel_fp(&self) -> (i32, i32) {
+        (self.ball_vx_fp, self.ball_vy_fp)
     }
 
     pub const fn frame_count(&self) -> u32 {
@@ -289,21 +345,49 @@ impl Game {
     fn update_title(&mut self, input: InputState) {
         let p1_up_edge = input.p1_up && !self.prev_input.p1_up;
         let p1_down_edge = input.p1_down && !self.prev_input.p1_down;
-        let p2_start_edge =
+        let p2_confirm_edge =
             (input.p2_up && !self.prev_input.p2_up) || (input.p2_down && !self.prev_input.p2_down);
         let p1_both_edge =
             (input.p1_up && input.p1_down) && !(self.prev_input.p1_up && self.prev_input.p1_down);
         let pause_edge = input.pause && !self.prev_input.pause;
 
-        if p2_start_edge || p1_both_edge || pause_edge {
-            self.start_match();
+        if p2_confirm_edge || p1_both_edge || pause_edge {
+            match self.title_option {
+                TitleOption::OnePlayerAi => {
+                    self.mode = GameMode::OnePlayerAi;
+                    self.start_match();
+                }
+                TitleOption::TwoPlayer => {
+                    self.mode = GameMode::TwoPlayer;
+                    self.start_match();
+                }
+                TitleOption::SwitchDisplay => {
+                    self.display_target = self.display_target.toggled();
+                    self.title_option = TitleOption::OnePlayerAi;
+                    self.mode = GameMode::OnePlayerAi;
+                }
+            }
             return;
         }
 
         if p1_up_edge {
-            self.mode = GameMode::OnePlayerAi;
+            self.title_option = match self.title_option {
+                TitleOption::OnePlayerAi => TitleOption::OnePlayerAi,
+                TitleOption::TwoPlayer => TitleOption::OnePlayerAi,
+                TitleOption::SwitchDisplay => TitleOption::TwoPlayer,
+            };
         } else if p1_down_edge {
-            self.mode = GameMode::TwoPlayer;
+            self.title_option = match self.title_option {
+                TitleOption::OnePlayerAi => TitleOption::TwoPlayer,
+                TitleOption::TwoPlayer => TitleOption::SwitchDisplay,
+                TitleOption::SwitchDisplay => TitleOption::SwitchDisplay,
+            };
+        }
+
+        match self.title_option {
+            TitleOption::OnePlayerAi => self.mode = GameMode::OnePlayerAi,
+            TitleOption::TwoPlayer => self.mode = GameMode::TwoPlayer,
+            TitleOption::SwitchDisplay => {}
         }
     }
 
@@ -1160,5 +1244,40 @@ mod tests {
                 serve_right,
             }
         );
+    }
+
+    #[test]
+    fn title_third_option_switches_between_oled_and_browser() {
+        let mut game = Game::new();
+        assert_eq!(game.display_target(), DisplayTarget::Oled);
+        assert_eq!(game.title_option(), TitleOption::OnePlayerAi);
+
+        // Move down twice to highlight the 3rd option (Browser)
+        game.update(InputState {
+            p1_down: true,
+            ..Default::default()
+        });
+        assert_eq!(game.title_option(), TitleOption::TwoPlayer);
+
+        game.update(InputState::default());
+        game.update(InputState {
+            p1_down: true,
+            ..Default::default()
+        });
+        assert_eq!(game.title_option(), TitleOption::SwitchDisplay);
+
+        // Confirm with Pause -> switches to Browser and resets cursor to 1P vs AI on Title
+        game.update(InputState::default());
+        game.update(InputState {
+            pause: true,
+            ..Default::default()
+        });
+        assert_eq!(game.display_target(), DisplayTarget::Browser);
+        assert_eq!(game.state(), GameState::Title);
+        assert_eq!(game.title_option(), TitleOption::OnePlayerAi);
+
+        // External host command reverts cleanly back to OLED
+        game.set_display_target(DisplayTarget::Oled);
+        assert_eq!(game.display_target(), DisplayTarget::Oled);
     }
 }

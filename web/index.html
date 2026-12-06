@@ -1,0 +1,1158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP32 Ping Pong — Browser Display</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #0f172a;
+      --surface-2: #162036;
+      --border: rgba(148, 163, 184, 0.18);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-strong: #0ea5e9;
+      --warn: #f59e0b;
+      --ok: #22c55e;
+      --danger: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at 20% 15%, rgba(56, 189, 248, 0.12), transparent 45%),
+        radial-gradient(circle at 80% 85%, rgba(99, 102, 241, 0.10), transparent 45%),
+        var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 18px 20px;
+      gap: 16px;
+    }
+
+    header {
+      width: 100%;
+      max-width: 1040px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 16px;
+      backdrop-filter: blur(10px);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand h1 {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 10px;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #64748b;
+      transition: background 0.2s, box-shadow 0.2s;
+    }
+
+    .dot.connected {
+      background: var(--ok);
+      box-shadow: 0 0 8px rgba(34, 197, 94, 0.8);
+    }
+
+    .dot.standby {
+      background: var(--warn);
+      box-shadow: 0 0 8px rgba(245, 158, 11, 0.8);
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    button {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    }
+
+    button:hover:not(:disabled) {
+      background: #1e2c48;
+      border-color: rgba(148, 163, 184, 0.35);
+    }
+
+    button:active:not(:disabled) {
+      transform: scale(0.98);
+    }
+
+    button:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: linear-gradient(135deg, var(--accent-strong), #2563eb);
+      border-color: transparent;
+      color: #fff;
+    }
+
+    button.primary:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+
+    button.revert {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.5);
+      color: #fde68a;
+    }
+
+    button.revert:hover:not(:disabled) {
+      background: rgba(245, 158, 11, 0.24);
+    }
+
+    main {
+      width: 100%;
+      max-width: 1040px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+    }
+
+    .stage-shell {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 2 / 1;
+      max-height: calc(100vh - 175px);
+      background: #04070e;
+      border-radius: 18px;
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      box-shadow:
+        0 25px 60px rgba(0, 0, 0, 0.6),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+      overflow: hidden;
+    }
+
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      gap: 14px;
+      background: rgba(5, 10, 20, 0.86);
+      backdrop-filter: blur(8px);
+      transition: opacity 0.2s ease;
+    }
+
+    .overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .overlay h2 {
+      font-size: clamp(20px, 3vw, 30px);
+      letter-spacing: 0.03em;
+    }
+
+    .overlay p {
+      max-width: 520px;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.55;
+    }
+
+    .overlay .actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 4px;
+    }
+
+    .warning-banner {
+      display: none;
+      width: 100%;
+      max-width: 1040px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fecaca;
+    }
+
+    .warning-banner.visible {
+      display: block;
+    }
+
+    footer {
+      width: 100%;
+      max-width: 1040px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .legend span strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>ESP32 PING PONG</h1>
+      <div class="status-pill">
+        <span id="statusDot" class="dot"></span>
+        <span id="statusText">Disconnected</span>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button id="connectBtn" class="primary">Connect ESP32</button>
+      <button id="revertOledBtn" class="revert" disabled>Revert to OLED Display</button>
+      <button id="themeBtn">Theme: Table Tennis</button>
+      <button id="soundBtn">Sound: On</button>
+      <button id="fullscreenBtn">Fullscreen</button>
+    </div>
+  </header>
+
+  <div id="warningBanner" class="warning-banner"></div>
+
+  <main>
+    <div id="stageShell" class="stage-shell">
+      <canvas id="court"></canvas>
+
+      <div id="overlay" class="overlay">
+        <h2 id="overlayTitle">Connect Your ESP32 Controller</h2>
+        <p id="overlayBody">
+          Plug your ESP32 into this laptop via USB, click <strong>Connect ESP32</strong>, and choose
+          <strong>BROWSER</strong> (the 3rd option) on the OLED title screen. Your ESP32 buttons will
+          control the match smoothly here while the OLED shuts off.
+        </p>
+        <div class="actions">
+          <button id="overlayConnectBtn" class="primary">Connect ESP32</button>
+          <button id="overlaySwitchBrowserBtn" class="primary" style="display: none;">Switch to Browser Now</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="legend">
+      <span><strong>P1</strong> GPIO32 / 33</span>
+      <span><strong>P2</strong> GPIO25 / 26</span>
+      <span><strong>Pause / OK</strong> GPIO27</span>
+      <span><strong>Rules</strong> First to 11 · Deuce 10–10 (cap 21) · 2 serves each</span>
+    </div>
+    <div id="perfStats">0 FPS · Waiting for ESP32</div>
+  </footer>
+
+  <script>
+    (() => {
+      // Logical court constants matching pong-core/src/game.rs
+      const SCREEN_W = 128;
+      const SCREEN_H = 64;
+      const PLAY_TOP = 1;
+      const PLAY_BOTTOM = 63;
+      const PADDLE_W = 3;
+      const PADDLE_H = 14;
+      const LEFT_PADDLE_X = 4;
+      const RIGHT_PADDLE_X = SCREEN_W - 4 - PADDLE_W;
+      const BALL_SIZE = 3;
+      const FP_SCALE = 16;
+
+      const TARGET_OLED = 0;
+      const TARGET_BROWSER = 1;
+
+      const STATE_TITLE = 0;
+      const STATE_SERVING = 1;
+      const STATE_PLAYING = 2;
+      const STATE_PAUSED = 3;
+      const STATE_GAME_OVER = 4;
+
+      // DOM elements
+      const canvas = document.getElementById("court");
+      const ctx = canvas.getContext("2d", { alpha: false });
+      const stageShell = document.getElementById("stageShell");
+      const statusDot = document.getElementById("statusDot");
+      const statusText = document.getElementById("statusText");
+      const perfStats = document.getElementById("perfStats");
+      const warningBanner = document.getElementById("warningBanner");
+      const connectBtn = document.getElementById("connectBtn");
+      const revertOledBtn = document.getElementById("revertOledBtn");
+      const themeBtn = document.getElementById("themeBtn");
+      const soundBtn = document.getElementById("soundBtn");
+      const fullscreenBtn = document.getElementById("fullscreenBtn");
+      const overlay = document.getElementById("overlay");
+      const overlayTitle = document.getElementById("overlayTitle");
+      const overlayBody = document.getElementById("overlayBody");
+      const overlayConnectBtn = document.getElementById("overlayConnectBtn");
+      const overlaySwitchBrowserBtn = document.getElementById("overlaySwitchBrowserBtn");
+
+      // Compatibility checks
+      function showWarning(msg) {
+        warningBanner.textContent = msg;
+        warningBanner.classList.add("visible");
+      }
+
+      if (!("serial" in navigator)) {
+        showWarning(
+          "Web Serial API is not available in this browser. Open this page in Chrome, Edge, Brave, or Opera over http://localhost."
+        );
+      } else if (window.location.protocol === "file:") {
+        showWarning(
+          "Web Serial requires http://localhost (not file://). Serve this folder with: python -m http.server 8080 --directory web"
+        );
+      }
+
+      // Lightweight synthesized Web Audio SFX
+      class SoundEngine {
+        constructor() {
+          this.enabled = true;
+          this.ctx = null;
+        }
+        ensure() {
+          if (!this.enabled) return null;
+          if (!this.ctx) {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (AudioCtx) this.ctx = new AudioCtx();
+          }
+          if (this.ctx && this.ctx.state === "suspended") {
+            this.ctx.resume().catch(() => {});
+          }
+          return this.ctx;
+        }
+        tone(freq, dur, type = "square", gainVal = 0.06, slideTo = null) {
+          const ac = this.ensure();
+          if (!ac) return;
+          const now = ac.currentTime;
+          const osc = ac.createOscillator();
+          const gain = ac.createGain();
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, now);
+          if (slideTo !== null) {
+            osc.frequency.exponentialRampToValueAtTime(slideTo, now + dur);
+          }
+          gain.gain.setValueAtTime(gainVal, now);
+          gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+          osc.connect(gain);
+          gain.connect(ac.destination);
+          osc.start(now);
+          osc.stop(now + dur);
+        }
+        paddleHit() { this.tone(540, 0.055, "triangle", 0.09, 680); }
+        wallBounce() { this.tone(290, 0.04, "sine", 0.06); }
+        score() {
+          this.tone(440, 0.09, "triangle", 0.08);
+          setTimeout(() => this.tone(660, 0.14, "triangle", 0.08), 85);
+        }
+        win() {
+          [523, 659, 784, 1046].forEach((f, i) => {
+            setTimeout(() => this.tone(f, 0.16, "triangle", 0.09), i * 100);
+          });
+        }
+      }
+
+      const sound = new SoundEngine();
+
+      // Transport abstraction (Web Serial today; easily swappable to WebSocket later)
+      class SerialTransport {
+        constructor(onLine, onConnectionChange) {
+          this.onLine = onLine;
+          this.onConnectionChange = onConnectionChange;
+          this.port = null;
+          this.reader = null;
+          this.writer = null;
+          this.readableClosed = null;
+          this.writableClosed = null;
+          this.connected = false;
+        }
+
+        async connect() {
+          if (!("serial" in navigator)) {
+            throw new Error("Web Serial API not supported in this browser.");
+          }
+          this.port = await navigator.serial.requestPort();
+          await this.port.open({ baudRate: 115200 });
+          this.connected = true;
+          this.onConnectionChange(true);
+
+          // Line-buffered reader
+          const textDecoder = new TextDecoderStream();
+          this.readableClosed = this.port.readable.pipeTo(textDecoder.writable).catch(() => {});
+          this.reader = textDecoder.readable.getReader();
+
+          // Command writer
+          const textEncoder = new TextEncoderStream();
+          this.writableClosed = textEncoder.readable.pipeTo(this.port.writable).catch(() => {});
+          this.writer = textEncoder.writable.getWriter();
+
+          this.readLoop();
+        }
+
+        async readLoop() {
+          let buffer = "";
+          try {
+            while (this.connected && this.reader) {
+              const { value, done } = await this.reader.read();
+              if (done) break;
+              if (!value) continue;
+              buffer += value;
+              let nlIdx;
+              while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+                const line = buffer.slice(0, nlIdx).trim();
+                buffer = buffer.slice(nlIdx + 1);
+                if (line.length > 0) this.onLine(line);
+              }
+              if (buffer.length > 512) buffer = "";
+            }
+          } catch (_) {
+            // Port disconnected or cancelled
+          } finally {
+            if (this.connected) {
+              await this.disconnect();
+            }
+          }
+        }
+
+        async sendCommand(cmd) {
+          if (!this.connected || !this.writer) return;
+          try {
+            await this.writer.write(cmd + "\n");
+          } catch (_) {}
+        }
+
+        async disconnect() {
+          if (!this.connected && !this.port) return;
+          this.connected = false;
+          try {
+            if (this.reader) {
+              await this.reader.cancel().catch(() => {});
+              this.reader.releaseLock();
+            }
+          } catch (_) {}
+          this.reader = null;
+
+          try {
+            if (this.writer) {
+              await this.writer.close().catch(() => {});
+              this.writer.releaseLock();
+            }
+          } catch (_) {}
+          this.writer = null;
+
+          if (this.readableClosed) await this.readableClosed.catch(() => {});
+          if (this.writableClosed) await this.writableClosed.catch(() => {});
+          this.readableClosed = null;
+          this.writableClosed = null;
+
+          try {
+            if (this.port) await this.port.close();
+          } catch (_) {}
+          this.port = null;
+          this.onConnectionChange(false);
+        }
+      }
+
+      // Visual & interpolation state
+      let theme = "table"; // "table" | "oled"
+      let prevSnap = null;
+      let currSnap = null;
+      let lastPacketAt = performance.now();
+      let smoothedTickMs = 33.333;
+      let packetsThisSec = 0;
+      let packetHz = 0;
+      let framesThisSec = 0;
+      let renderFps = 0;
+      let lastStatsAt = performance.now();
+
+      const ballTrail = [];
+      const sparks = [];
+
+      function parseFrameLine(line) {
+        if (!line.startsWith("P,")) return null;
+        const p = line.split(",");
+        if (p.length !== 19) return null;
+        const nums = p.slice(1).map((v) => Number.parseInt(v, 10));
+        if (nums.some(Number.isNaN)) return null;
+        return {
+          target: nums[0],
+          state: nums[1],
+          arg1: nums[2],
+          arg2: nums[3],
+          mode: nums[4],
+          titleOpt: nums[5],
+          lScore: nums[6],
+          rScore: nums[7],
+          server: nums[8],
+          servesRem: nums[9],
+          deuce: nums[10] === 1,
+          lpy: nums[11] / FP_SCALE,
+          rpy: nums[12] / FP_SCALE,
+          bx: nums[13] / FP_SCALE,
+          by: nums[14] / FP_SCALE,
+          bvx: nums[15] / FP_SCALE,
+          bvy: nums[16] / FP_SCALE,
+          frame: nums[17],
+        };
+      }
+
+      function spawnSparks(x, y, dirX, count, color) {
+        for (let i = 0; i < count; i++) {
+          const angle = (Math.random() - 0.5) * 1.4;
+          const speed = 18 + Math.random() * 48;
+          sparks.push({
+            x,
+            y,
+            vx: Math.cos(angle) * speed * dirX,
+            vy: Math.sin(angle) * speed,
+            life: 0.28 + Math.random() * 0.2,
+            maxLife: 0.48,
+            color,
+          });
+        }
+      }
+
+      function handleLine(line) {
+        const snap = parseFrameLine(line);
+        if (!snap) return;
+
+        const now = performance.now();
+        packetsThisSec++;
+
+        if (currSnap) {
+          const dt = now - lastPacketAt;
+          if (snap.target === TARGET_BROWSER && dt >= 16 && dt <= 65) {
+            smoothedTickMs = smoothedTickMs * 0.85 + dt * 0.15;
+          }
+
+          // Detect gameplay events for SFX and sparks when Browser Display is active
+          if (snap.target === TARGET_BROWSER) {
+            if (snap.state === STATE_PLAYING && currSnap.state === STATE_PLAYING) {
+              if (Math.sign(snap.bvx) !== Math.sign(currSnap.bvx) && snap.bvx !== 0) {
+                sound.paddleHit();
+                const hitX = snap.bvx > 0 ? LEFT_PADDLE_X + PADDLE_W : RIGHT_PADDLE_X;
+                spawnSparks(hitX, snap.by + BALL_SIZE / 2, Math.sign(snap.bvx), 10, "#38bdf8");
+              } else if (Math.sign(snap.bvy) !== Math.sign(currSnap.bvy) && snap.bvy !== 0) {
+                sound.wallBounce();
+              }
+            }
+            if (snap.lScore !== currSnap.lScore || snap.rScore !== currSnap.rScore) {
+              if (snap.state === STATE_GAME_OVER) {
+                sound.win();
+              } else {
+                sound.score();
+              }
+            }
+          }
+
+          const jumped =
+            snap.state !== currSnap.state ||
+            snap.lScore !== currSnap.lScore ||
+            snap.rScore !== currSnap.rScore ||
+            Math.abs(snap.bx - currSnap.bx) > 16;
+
+          prevSnap = jumped ? snap : currSnap;
+          if (jumped) ballTrail.length = 0;
+        } else {
+          prevSnap = snap;
+        }
+
+        currSnap = snap;
+        lastPacketAt = now;
+        syncUiState();
+      }
+
+      function syncUiState() {
+        if (!transport.connected) {
+          statusDot.className = "dot";
+          statusText.textContent = "Disconnected";
+          connectBtn.textContent = "Connect ESP32";
+          revertOledBtn.disabled = true;
+          overlay.classList.remove("hidden");
+          overlayTitle.textContent = "Connect Your ESP32 Controller";
+          overlayBody.innerHTML =
+            "Plug your ESP32 into this laptop via USB, click <strong>Connect ESP32</strong>, and choose " +
+            "<strong>BROWSER</strong> (the 3rd option) on the OLED title screen. Your ESP32 buttons will " +
+            "control the match smoothly here while the OLED shuts off.";
+          overlayConnectBtn.style.display = "inline-flex";
+          overlaySwitchBrowserBtn.style.display = "none";
+          return;
+        }
+
+        connectBtn.textContent = "Disconnect";
+
+        if (!currSnap || currSnap.target === TARGET_OLED) {
+          statusDot.className = "dot standby";
+          statusText.textContent = "Connected · OLED Active";
+          revertOledBtn.disabled = true;
+          overlay.classList.remove("hidden");
+          overlayTitle.textContent = "Displaying on ESP32 OLED";
+          overlayBody.innerHTML =
+            "The ESP32 is currently using its built-in OLED display. Select <strong>BROWSER</strong> " +
+            "(3rd option on the ESP32 Title screen) to cut the OLED and play smoothly here — or click below.";
+          overlayConnectBtn.style.display = "none";
+          overlaySwitchBrowserBtn.style.display = "inline-flex";
+        } else {
+          statusDot.className = "dot connected";
+          statusText.textContent = "Browser Display Active (OLED Off)";
+          revertOledBtn.disabled = false;
+          overlay.classList.add("hidden");
+        }
+      }
+
+      const transport = new SerialTransport(handleLine, (isConnected) => {
+        if (!isConnected) {
+          prevSnap = null;
+          currSnap = null;
+          ballTrail.length = 0;
+          sparks.length = 0;
+        }
+        syncUiState();
+      });
+
+      async function toggleConnect() {
+        sound.ensure();
+        if (transport.connected) {
+          await transport.disconnect();
+        } else {
+          try {
+            await transport.connect();
+          } catch (err) {
+            if (err && err.name !== "NotFoundError") {
+              showWarning(`Serial connection failed: ${err.message || err}`);
+            }
+          }
+        }
+      }
+
+      connectBtn.addEventListener("click", toggleConnect);
+      overlayConnectBtn.addEventListener("click", toggleConnect);
+
+      revertOledBtn.addEventListener("click", () => {
+        transport.sendCommand("O");
+      });
+
+      overlaySwitchBrowserBtn.addEventListener("click", () => {
+        sound.ensure();
+        transport.sendCommand("B");
+      });
+
+      themeBtn.addEventListener("click", () => {
+        theme = theme === "table" ? "oled" : "table";
+        themeBtn.textContent = theme === "table" ? "Theme: Table Tennis" : "Theme: Classic OLED";
+      });
+
+      soundBtn.addEventListener("click", () => {
+        sound.enabled = !sound.enabled;
+        soundBtn.textContent = sound.enabled ? "Sound: On" : "Sound: Off";
+        if (sound.enabled) sound.ensure();
+      });
+
+      fullscreenBtn.addEventListener("click", () => {
+        if (!document.fullscreenElement) {
+          stageShell.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      });
+
+      // High-DPI canvas sizing
+      function resizeCanvas() {
+        const rect = stageShell.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(2, Math.floor(rect.width * dpr));
+        const h = Math.max(2, Math.floor(rect.height * dpr));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+      }
+      window.addEventListener("resize", resizeCanvas);
+      resizeCanvas();
+
+      // Rendering helpers
+      function lerp(a, b, t) {
+        return a + (b - a) * t;
+      }
+
+      function getPalette() {
+        if (theme === "oled") {
+          return {
+            bgTop: "#03070b",
+            bgBottom: "#03070b",
+            border: "#7dd3fc",
+            net: "rgba(125, 211, 252, 0.55)",
+            paddleLeft: "#e0f2fe",
+            paddleRight: "#e0f2fe",
+            ball: "#ffffff",
+            ballGlow: "rgba(125, 211, 252, 0.7)",
+            score: "#e0f2fe",
+            accent: "#38bdf8",
+            badgeBg: "#03070b",
+            badgeBorder: "#7dd3fc",
+            muted: "#7dd3fc",
+          };
+        }
+        return {
+          bgTop: "#0b2545",
+          bgBottom: "#071830",
+          border: "rgba(241, 245, 249, 0.85)",
+          net: "rgba(241, 245, 249, 0.35)",
+          paddleLeft: "#38bdf8",
+          paddleRight: "#fb923c",
+          ball: "#fef08a",
+          ballGlow: "rgba(250, 204, 21, 0.75)",
+          score: "#f8fafc",
+          accent: "#38bdf8",
+          badgeBg: "rgba(7, 24, 48, 0.92)",
+          badgeBorder: "#f59e0b",
+          muted: "#94a3b8",
+        };
+      }
+
+      function drawRoundedRect(x, y, w, h, r) {
+        const radius = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + radius, y);
+        ctx.arcTo(x + w, y, x + w, y + h, radius);
+        ctx.arcTo(x + w, y + h, x, y + h, radius);
+        ctx.arcTo(x, y + h, x, y, radius);
+        ctx.arcTo(x, y, x + w, y, radius);
+        ctx.closePath();
+      }
+
+      function drawArena(snap, prev, alpha, dtSec, pal, sx, sy) {
+        const W = canvas.width;
+        const H = canvas.height;
+
+        // Background gradient
+        const grad = ctx.createLinearGradient(0, 0, 0, H);
+        grad.addColorStop(0, pal.bgTop);
+        grad.addColorStop(1, pal.bgBottom);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+
+        // Subtle center court line (table tennis look)
+        if (theme === "table") {
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+          ctx.lineWidth = Math.max(1, sy * 0.4);
+          ctx.beginPath();
+          ctx.moveTo(0, H / 2);
+          ctx.lineTo(W, H / 2);
+          ctx.stroke();
+        }
+
+        // Top & bottom borders
+        ctx.fillStyle = pal.border;
+        ctx.fillRect(0, 0, W, Math.max(2, sy));
+        ctx.fillRect(0, H - Math.max(2, sy), W, Math.max(2, sy));
+
+        // Dashed center net
+        ctx.fillStyle = pal.net;
+        const netW = Math.max(2, sx * 0.65);
+        for (let y = PLAY_TOP + 1; y < PLAY_BOTTOM - 2; y += 5) {
+          ctx.fillRect(W / 2 - netW / 2, y * sy, netW, 2.6 * sy);
+        }
+
+        // Scores
+        ctx.fillStyle = pal.score;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.font = `800 ${Math.round(13.5 * sy)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.fillText(String(snap.lScore), (SCREEN_W / 4) * sx, 3.5 * sy);
+        ctx.fillText(String(snap.rScore), ((SCREEN_W * 3) / 4) * sx, 3.5 * sy);
+
+        // Serve indicator dots under the active server's score
+        const serverX = (snap.server === 0 ? SCREEN_W / 4 : (SCREEN_W * 3) / 4) * sx;
+        const dotR = 1.25 * sy;
+        const dotY = 18.8 * sy;
+        ctx.fillStyle = snap.server === 0 ? pal.paddleLeft : pal.paddleRight;
+        if (snap.servesRem >= 2) {
+          ctx.beginPath();
+          ctx.arc(serverX - 2.4 * sx, dotY, dotR, 0, Math.PI * 2);
+          ctx.arc(serverX + 2.4 * sx, dotY, dotR, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(serverX, dotY, dotR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Deuce badge
+        if (snap.deuce) {
+          const label = snap.lScore >= 20 && snap.rScore >= 20 ? "DEUCE · CAP 21" : "DEUCE";
+          ctx.font = `700 ${Math.round(4.4 * sy)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+          const textW = ctx.measureText(label).width;
+          const padX = 3.2 * sx;
+          const boxW = textW + padX * 2;
+          const boxH = 7.4 * sy;
+          const boxX = W / 2 - boxW / 2;
+          const boxY = 52 * sy;
+
+          ctx.fillStyle = pal.badgeBg;
+          drawRoundedRect(boxX, boxY, boxW, boxH, 2 * sy);
+          ctx.fill();
+          ctx.strokeStyle = pal.badgeBorder;
+          ctx.lineWidth = Math.max(1.5, sy * 0.4);
+          ctx.stroke();
+
+          ctx.fillStyle = theme === "oled" ? pal.score : "#fde68a";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, W / 2, boxY + boxH / 2 + sy * 0.2);
+          ctx.textBaseline = "top";
+        }
+
+        // Interpolated paddles
+        const isFrozen = snap.state === STATE_PAUSED;
+        const lpy = isFrozen ? snap.lpy : lerp(prev.lpy, snap.lpy, alpha);
+        const rpy = isFrozen ? snap.rpy : lerp(prev.rpy, snap.rpy, alpha);
+
+        ctx.shadowBlur = 12;
+        ctx.shadowColor = pal.paddleLeft;
+        ctx.fillStyle = pal.paddleLeft;
+        drawRoundedRect(LEFT_PADDLE_X * sx, lpy * sy, PADDLE_W * sx, PADDLE_H * sy, 1.2 * sx);
+        ctx.fill();
+
+        ctx.shadowColor = pal.paddleRight;
+        ctx.fillStyle = pal.paddleRight;
+        drawRoundedRect(RIGHT_PADDLE_X * sx, rpy * sy, PADDLE_W * sx, PADDLE_H * sy, 1.2 * sx);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+
+        // Update & draw sparks
+        for (let i = sparks.length - 1; i >= 0; i--) {
+          const sp = sparks[i];
+          sp.life -= dtSec;
+          if (sp.life <= 0) {
+            sparks.splice(i, 1);
+            continue;
+          }
+          sp.x += sp.vx * dtSec;
+          sp.y += sp.vy * dtSec;
+          const a = Math.max(0, sp.life / sp.maxLife);
+          ctx.fillStyle = `rgba(56, 189, 248, ${a.toFixed(2)})`;
+          ctx.fillRect(sp.x * sx, sp.y * sy, 1.2 * sx, 1.2 * sy);
+        }
+
+        // Ball (smoothly interpolated + subtle motion trail during Playing)
+        const bx = isFrozen ? snap.bx : lerp(prev.bx, snap.bx, alpha);
+        const by = isFrozen ? snap.by : lerp(prev.by, snap.by, alpha);
+
+        if (snap.state === STATE_PLAYING) {
+          ballTrail.push({ x: bx, y: by });
+          if (ballTrail.length > 7) ballTrail.shift();
+        } else if (snap.state !== STATE_PAUSED) {
+          ballTrail.length = 0;
+        }
+
+        for (let i = 0; i < ballTrail.length; i++) {
+          const pt = ballTrail[i];
+          const frac = (i + 1) / (ballTrail.length + 1);
+          ctx.fillStyle =
+            theme === "oled"
+              ? `rgba(125, 211, 252, ${(frac * 0.25).toFixed(2)})`
+              : `rgba(254, 240, 138, ${(frac * 0.28).toFixed(2)})`;
+          const r = (BALL_SIZE / 2) * (0.55 + frac * 0.45);
+          ctx.beginPath();
+          ctx.arc((pt.x + BALL_SIZE / 2) * sx, (pt.y + BALL_SIZE / 2) * sy, r * sy, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        const isServing = snap.state === STATE_SERVING;
+        const pulse = isServing ? 0.55 + 0.45 * Math.sin(performance.now() * 0.018) : 1;
+
+        ctx.save();
+        ctx.globalAlpha = pulse;
+        ctx.shadowBlur = 16;
+        ctx.shadowColor = pal.ballGlow;
+        ctx.fillStyle = pal.ball;
+        if (theme === "oled") {
+          ctx.fillRect(bx * sx, by * sy, BALL_SIZE * sx, BALL_SIZE * sy);
+        } else {
+          ctx.beginPath();
+          ctx.arc(
+            (bx + BALL_SIZE / 2) * sx,
+            (by + BALL_SIZE / 2) * sy,
+            (BALL_SIZE / 2) * 1.08 * sy,
+            0,
+            Math.PI * 2
+          );
+          ctx.fill();
+        }
+
+        // Serve direction chevron
+        if (isServing) {
+          const serveRight = snap.arg2 === 1;
+          const cy = (by + BALL_SIZE / 2) * sy;
+          ctx.strokeStyle = pal.ball;
+          ctx.lineWidth = Math.max(2, sy * 0.65);
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          ctx.beginPath();
+          if (serveRight) {
+            const x0 = (bx + BALL_SIZE + 2.5) * sx;
+            const x1 = (bx + BALL_SIZE + 5.2) * sx;
+            ctx.moveTo(x0, cy - 2.4 * sy);
+            ctx.lineTo(x1, cy);
+            ctx.lineTo(x0, cy + 2.4 * sy);
+          } else {
+            const x0 = (bx - 2.5) * sx;
+            const x1 = (bx - 5.2) * sx;
+            ctx.moveTo(x0, cy - 2.4 * sy);
+            ctx.lineTo(x1, cy);
+            ctx.lineTo(x0, cy + 2.4 * sy);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      function drawTitleScreen(snap, pal, sx, sy) {
+        const W = canvas.width;
+        const H = canvas.height;
+
+        const grad = ctx.createLinearGradient(0, 0, 0, H);
+        grad.addColorStop(0, pal.bgTop);
+        grad.addColorStop(1, pal.bgBottom);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.fillStyle = pal.border;
+        ctx.fillRect(0, 0, W, Math.max(2, sy));
+        ctx.fillRect(0, H - Math.max(2, sy), W, Math.max(2, sy));
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = pal.score;
+        ctx.font = `800 ${Math.round(9.5 * sy)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText("ESP32 PING PONG", W / 2, 7 * sy);
+
+        const items = ["1P vs AI", "2P LOCAL", "REVERT TO OLED"];
+        const startY = 23 * sy;
+        const rowH = 9.5 * sy;
+
+        items.forEach((label, idx) => {
+          const selected = snap.titleOpt === idx;
+          const y = startY + idx * rowH;
+          if (selected) {
+            const pillW = 54 * sx;
+            const pillH = 7.8 * sy;
+            ctx.fillStyle = theme === "oled" ? "rgba(125, 211, 252, 0.2)" : "rgba(56, 189, 248, 0.22)";
+            drawRoundedRect(W / 2 - pillW / 2, y - 0.8 * sy, pillW, pillH, 2 * sy);
+            ctx.fill();
+            ctx.strokeStyle = pal.accent;
+            ctx.lineWidth = Math.max(1.5, sy * 0.4);
+            ctx.stroke();
+          }
+          ctx.fillStyle = selected ? "#ffffff" : pal.muted;
+          ctx.font = `${selected ? 700 : 500} ${Math.round(5.4 * sy)}px ui-monospace, SFMono-Regular, monospace`;
+          ctx.fillText(selected ? `> ${label}` : `  ${label}`, W / 2, y + 0.5 * sy);
+        });
+
+        ctx.fillStyle = pal.muted;
+        ctx.font = `500 ${Math.round(3.6 * sy)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText("P1 UP/DN: SELECT   ·   PAUSE / P2: CONFIRM", W / 2, 54 * sy);
+      }
+
+      function drawPausedModal(snap, pal, sx, sy) {
+        const W = canvas.width;
+        const H = canvas.height;
+
+        ctx.fillStyle = "rgba(3, 7, 18, 0.55)";
+        ctx.fillRect(0, 0, W, H);
+
+        const boxW = 68 * sx;
+        const boxH = 42 * sy;
+        const boxX = W / 2 - boxW / 2;
+        const boxY = H / 2 - boxH / 2;
+
+        ctx.fillStyle = "rgba(15, 23, 42, 0.96)";
+        drawRoundedRect(boxX, boxY, boxW, boxH, 3 * sy);
+        ctx.fill();
+        ctx.strokeStyle = pal.accent;
+        ctx.lineWidth = Math.max(2, sy * 0.5);
+        ctx.stroke();
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = "#ffffff";
+        ctx.font = `800 ${Math.round(7.5 * sy)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText("PAUSED", W / 2, boxY + 4.5 * sy);
+
+        const opts = ["RESUME", "END GAME"];
+        opts.forEach((label, idx) => {
+          const selected = snap.arg1 === idx;
+          const y = boxY + (16.5 + idx * 8.5) * sy;
+          if (selected) {
+            const pw = 42 * sx;
+            ctx.fillStyle = "rgba(56, 189, 248, 0.22)";
+            drawRoundedRect(W / 2 - pw / 2, y - 0.8 * sy, pw, 7 * sy, 1.8 * sy);
+            ctx.fill();
+          }
+          ctx.fillStyle = selected ? "#ffffff" : pal.muted;
+          ctx.font = `${selected ? 700 : 500} ${Math.round(5.0 * sy)}px ui-monospace, SFMono-Regular, monospace`;
+          ctx.fillText(selected ? `> ${label}` : `  ${label}`, W / 2, y + 0.4 * sy);
+        });
+
+        ctx.fillStyle = pal.muted;
+        ctx.font = `500 ${Math.round(3.3 * sy)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText("UP/DN: CHOOSE · PAUSE BTN: CONFIRM", W / 2, boxY + 35 * sy);
+      }
+
+      function drawGameOver(snap, pal, sx, sy) {
+        const W = canvas.width;
+        const H = canvas.height;
+
+        const grad = ctx.createLinearGradient(0, 0, 0, H);
+        grad.addColorStop(0, pal.bgTop);
+        grad.addColorStop(1, pal.bgBottom);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.fillStyle = pal.border;
+        ctx.fillRect(0, 0, W, Math.max(2, sy));
+        ctx.fillRect(0, H - Math.max(2, sy), W, Math.max(2, sy));
+
+        const winnerText =
+          snap.arg1 === 0 ? "PLAYER 1 WINS!" : snap.arg1 === 1 ? "PLAYER 2 WINS!" : "AI WINS!";
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = pal.ball;
+        ctx.font = `800 ${Math.round(9.5 * sy)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText(winnerText, W / 2, 11 * sy);
+
+        ctx.fillStyle = pal.score;
+        ctx.font = `700 ${Math.round(12 * sy)}px ui-monospace, SFMono-Regular, monospace`;
+        ctx.fillText(`${snap.lScore} - ${snap.rScore}`, W / 2, 26 * sy);
+
+        ctx.fillStyle = pal.muted;
+        ctx.font = `500 ${Math.round(4.4 * sy)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillText("PRESS ANY ESP32 BUTTON FOR TITLE", W / 2, 47 * sy);
+      }
+
+      // Main native-refresh-rate render loop
+      let lastRenderAt = performance.now();
+
+      function tick(now) {
+        resizeCanvas();
+        const dtSec = Math.min((now - lastRenderAt) / 1000, 0.05);
+        lastRenderAt = now;
+        framesThisSec++;
+
+        if (now - lastStatsAt >= 1000) {
+          renderFps = framesThisSec;
+          packetHz = packetsThisSec;
+          framesThisSec = 0;
+          packetsThisSec = 0;
+          lastStatsAt = now;
+          if (!transport.connected) {
+            perfStats.textContent = `${renderFps} FPS · Waiting for ESP32`;
+          } else if (currSnap && currSnap.target === TARGET_BROWSER) {
+            perfStats.textContent = `${renderFps} FPS Render · ${packetHz} Hz ESP32 Stream`;
+          } else {
+            perfStats.textContent = `${renderFps} FPS · ESP32 on OLED`;
+          }
+        }
+
+        const sx = canvas.width / SCREEN_W;
+        const sy = canvas.height / SCREEN_H;
+        const pal = getPalette();
+
+        if (currSnap && prevSnap && currSnap.target === TARGET_BROWSER) {
+          const alpha = Math.max(0, Math.min(1, (now - lastPacketAt) / smoothedTickMs));
+          if (currSnap.state === STATE_TITLE) {
+            drawTitleScreen(currSnap, pal, sx, sy);
+          } else if (currSnap.state === STATE_GAME_OVER) {
+            drawGameOver(currSnap, pal, sx, sy);
+          } else {
+            drawArena(currSnap, prevSnap, alpha, dtSec, pal, sx, sy);
+            if (currSnap.state === STATE_PAUSED) {
+              drawPausedModal(currSnap, pal, sx, sy);
+            }
+          }
+        } else {
+          // Clean dark backdrop behind standby overlay
+          const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+          grad.addColorStop(0, pal.bgTop);
+          grad.addColorStop(1, pal.bgBottom);
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+
+        requestAnimationFrame(tick);
+      }
+
+      syncUiState();
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>
