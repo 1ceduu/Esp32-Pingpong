@@ -58,6 +58,16 @@
         "color": "red",
         "label": "P2 DN (GPIO26)"
       }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn_pause",
+      "top": 260,
+      "left": -150,
+      "attrs": {
+        "color": "white",
+        "label": "PAUSE (GPIO27)"
+      }
     }
   ],
   "connections": [
@@ -74,7 +84,9 @@
     [ "btn_p2_up:1.r", "esp:25", "blue", [] ],
     [ "btn_p2_up:2.r", "esp:GND.2", "black", [] ],
     [ "btn_p2_down:1.r", "esp:26", "red", [] ],
-    [ "btn_p2_down:2.r", "esp:GND.2", "black", [] ]
+    [ "btn_p2_down:2.r", "esp:GND.2", "black", [] ],
+    [ "btn_pause:1.r", "esp:27", "white", [] ],
+    [ "btn_pause:2.r", "esp:GND.2", "black", [] ]
   ],
   "dependencies": {}
 }

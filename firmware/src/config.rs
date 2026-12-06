@@ -1,4 +1,4 @@
-//! Hardware configuration constants for ESP32 DevKit V1 + 0.96" SSD1306 OLED + 4 starter kit buttons.
+//! Hardware configuration constants for ESP32 DevKit V1 + 0.96" SSD1306 OLED + 5 starter kit buttons.
 //!
 //! ## Wiring Summary
 //! - **OLED Display (SSD1306 I2C 128x64)**:
@@ -11,6 +11,7 @@
 //!   - **P1 Down** -> `GPIO33`
 //!   - **P2 Up**   -> `GPIO25`
 //!   - **P2 Down** -> `GPIO26`
+//!   - **Pause**   -> `GPIO27`
 
 /// I2C bus clock frequency in kHz (400 kHz = Fast Mode, ~23 ms full OLED flush).
 pub const I2C_FREQ_KHZ: u32 = 400;

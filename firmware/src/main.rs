@@ -42,15 +42,16 @@ fn main() -> ! {
     display.clear_buffer();
     let _ = display.flush();
 
-    // 4x tactile push buttons (internal pull-up, wired between GPIO and GND)
+    // 5x tactile push buttons (internal pull-up, wired between GPIO and GND)
     let btn_cfg = InputConfig::default().with_pull(Pull::Up);
     let p1_up = Input::new(peripherals.GPIO32, btn_cfg);
     let p1_down = Input::new(peripherals.GPIO33, btn_cfg);
     let p2_up = Input::new(peripherals.GPIO25, btn_cfg);
     let p2_down = Input::new(peripherals.GPIO26, btn_cfg);
+    let pause = Input::new(peripherals.GPIO27, btn_cfg);
 
     println!(
-        "OLED ready (0x{:02X} @ {} kHz). Buttons: P1=GPIO32/33, P2=GPIO25/26.",
+        "OLED ready (0x{:02X} @ {} kHz). Buttons: P1=GPIO32/33, P2=GPIO25/26, Pause=GPIO27.",
         config::OLED_I2C_ADDR,
         config::I2C_FREQ_KHZ
     );
@@ -66,6 +67,7 @@ fn main() -> ! {
             p1_down: p1_down.is_low(),
             p2_up: p2_up.is_low(),
             p2_down: p2_down.is_low(),
+            pause: pause.is_low(),
         };
 
         game.update(input);
