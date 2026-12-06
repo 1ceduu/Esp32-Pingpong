@@ -5,13 +5,14 @@ use embedded_graphics::{
     },
     pixelcolor::BinaryColor,
     prelude::*,
-    primitives::{Line, PrimitiveStyle, Rectangle},
+    primitives::{Line, PrimitiveStyle, PrimitiveStyleBuilder, Rectangle},
     text::{Alignment, Baseline, Text, TextStyleBuilder},
 };
 
 use crate::game::{
-    Game, GameMode, GameState, Winner, BALL_SIZE, LEFT_PADDLE_X, PADDLE_HEIGHT, PADDLE_WIDTH,
-    PLAY_BOTTOM, PLAY_TOP, RIGHT_PADDLE_X, SCREEN_HEIGHT, SCREEN_WIDTH,
+    Game, GameMode, GameState, PauseOption, ResumeState, Server, Winner, BALL_SIZE, LEFT_PADDLE_X,
+    PADDLE_HEIGHT, PADDLE_WIDTH, PLAY_BOTTOM, PLAY_TOP, RIGHT_PADDLE_X, SCREEN_HEIGHT,
+    SCREEN_WIDTH,
 };
 
 /// Renders the current [`Game`] frame onto any 128x64 monochrome [`DrawTarget`].
@@ -21,8 +22,15 @@ where
 {
     match game.state() {
         GameState::Title => render_title(game, display),
-        GameState::Serving { frames_left, .. } => render_arena(game, display, Some(frames_left)),
+        GameState::Serving {
+            frames_left,
+            serve_right,
+        } => render_arena(game, display, Some((frames_left, serve_right))),
         GameState::Playing => render_arena(game, display, None),
+        GameState::Paused {
+            selection,
+            resume_state,
+        } => render_paused(game, display, selection, resume_state),
         GameState::GameOver { winner, .. } => render_game_over(game, display, winner),
     }
 }
@@ -75,7 +83,7 @@ where
         .draw(display)?;
 
     Text::with_text_style(
-        "P2 OR BOTH P1: START",
+        "PAUSE / P2: START",
         Point::new(SCREEN_WIDTH / 2, 52),
         hint_style,
         centered,
@@ -88,14 +96,16 @@ where
 fn render_arena<D>(
     game: &Game,
     display: &mut D,
-    serve_frames_left: Option<u8>,
+    serve_info: Option<(u8, bool)>,
 ) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = BinaryColor>,
 {
     let stroke = PrimitiveStyle::with_stroke(BinaryColor::On, 1);
     let fill = PrimitiveStyle::with_fill(BinaryColor::On);
+    let clear_fill = PrimitiveStyle::with_fill(BinaryColor::Off);
     let score_style = MonoTextStyle::new(&FONT_9X15_BOLD, BinaryColor::On);
+    let badge_style = MonoTextStyle::new(&FONT_5X8, BinaryColor::On);
     let centered = TextStyleBuilder::new()
         .alignment(Alignment::Center)
         .baseline(Baseline::Top)
@@ -143,6 +153,38 @@ where
     )
     .draw(display)?;
 
+    // Serve indicator dots under the active server's score (2 dots or 1 dot remaining)
+    let server_x = match game.current_server() {
+        Server::Left => SCREEN_WIDTH / 4,
+        Server::Right => (SCREEN_WIDTH * 3) / 4,
+    };
+    if game.serves_remaining() >= 2 {
+        Rectangle::new(Point::new(server_x - 3, 20), Size::new(2, 2))
+            .into_styled(fill)
+            .draw(display)?;
+        Rectangle::new(Point::new(server_x + 1, 20), Size::new(2, 2))
+            .into_styled(fill)
+            .draw(display)?;
+    } else {
+        Rectangle::new(Point::new(server_x - 1, 20), Size::new(2, 2))
+            .into_styled(fill)
+            .draw(display)?;
+    }
+
+    // Deuce badge at bottom center (clears net behind text for crisp readability)
+    if game.is_deuce() {
+        Rectangle::new(Point::new(48, 52), Size::new(32, 10))
+            .into_styled(clear_fill)
+            .draw(display)?;
+        Text::with_text_style(
+            "DEUCE",
+            Point::new(SCREEN_WIDTH / 2, 53),
+            badge_style,
+            centered,
+        )
+        .draw(display)?;
+    }
+
     // Left & right paddles
     Rectangle::new(
         Point::new(LEFT_PADDLE_X, game.left_paddle_y()),
@@ -158,9 +200,9 @@ where
     .into_styled(fill)
     .draw(display)?;
 
-    // Ball (pulses subtly during serve countdown)
-    let draw_ball = match serve_frames_left {
-        Some(frames) => (frames % 6) >= 2,
+    // Ball (pulses subtly with directional chevron during serve countdown)
+    let draw_ball = match serve_info {
+        Some((frames, _)) => (frames % 6) >= 2,
         None => true,
     };
     if draw_ball {
@@ -171,7 +213,101 @@ where
         )
         .into_styled(fill)
         .draw(display)?;
+
+        if let Some((_, serve_right)) = serve_info {
+            if serve_right {
+                Line::new(
+                    Point::new(bx + BALL_SIZE + 2, by - 1),
+                    Point::new(bx + BALL_SIZE + 4, by + 1),
+                )
+                .into_styled(stroke)
+                .draw(display)?;
+                Line::new(
+                    Point::new(bx + BALL_SIZE + 4, by + 1),
+                    Point::new(bx + BALL_SIZE + 2, by + 3),
+                )
+                .into_styled(stroke)
+                .draw(display)?;
+            } else {
+                Line::new(Point::new(bx - 3, by - 1), Point::new(bx - 5, by + 1))
+                    .into_styled(stroke)
+                    .draw(display)?;
+                Line::new(Point::new(bx - 5, by + 1), Point::new(bx - 3, by + 3))
+                    .into_styled(stroke)
+                    .draw(display)?;
+            }
+        }
     }
+
+    Ok(())
+}
+
+fn render_paused<D>(
+    game: &Game,
+    display: &mut D,
+    selection: PauseOption,
+    resume_state: ResumeState,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = BinaryColor>,
+{
+    let serve_info = match resume_state {
+        ResumeState::Serving {
+            frames_left,
+            serve_right,
+        } => Some((frames_left, serve_right)),
+        ResumeState::Playing => None,
+    };
+    render_arena(game, display, serve_info)?;
+
+    let dialog_style = PrimitiveStyleBuilder::new()
+        .fill_color(BinaryColor::Off)
+        .stroke_color(BinaryColor::On)
+        .stroke_width(1)
+        .build();
+    let title_style = MonoTextStyle::new(&FONT_9X15_BOLD, BinaryColor::On);
+    let menu_style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
+    let hint_style = MonoTextStyle::new(&FONT_5X8, BinaryColor::On);
+    let centered = TextStyleBuilder::new()
+        .alignment(Alignment::Center)
+        .baseline(Baseline::Top)
+        .build();
+
+    // Centered modal dialog box over the frozen arena
+    Rectangle::new(Point::new(12, 5), Size::new(104, 54))
+        .into_styled(dialog_style)
+        .draw(display)?;
+
+    Text::with_text_style(
+        "PAUSED",
+        Point::new(SCREEN_WIDTH / 2, 8),
+        title_style,
+        centered,
+    )
+    .draw(display)?;
+
+    let resume_label = if selection == PauseOption::Resume {
+        "> RESUME"
+    } else {
+        "  RESUME"
+    };
+    let end_label = if selection == PauseOption::EndGame {
+        "> END GAME"
+    } else {
+        "  END GAME"
+    };
+
+    Text::with_baseline(resume_label, Point::new(34, 25), menu_style, Baseline::Top)
+        .draw(display)?;
+    Text::with_baseline(end_label, Point::new(34, 36), menu_style, Baseline::Top).draw(display)?;
+
+    Text::with_text_style(
+        "PAUSE BTN: OK",
+        Point::new(SCREEN_WIDTH / 2, 48),
+        hint_style,
+        centered,
+    )
+    .draw(display)?;
 
     Ok(())
 }
@@ -351,7 +487,58 @@ mod tests {
         render(&game, &mut display).unwrap();
         assert!(display.lit_pixels() > 100);
 
-        // 4. Game Over screens for all possible winners
+        // 4. Serving chevrons in both directions
+        for serve_right in [true, false] {
+            let mut display = TestDisplay128x64::new();
+            render_arena(&game, &mut display, Some((12, serve_right))).unwrap();
+            assert!(display.lit_pixels() > 100);
+        }
+
+        // 5. Paused screen (Resume and EndGame selections)
+        game.update(InputState {
+            pause: true,
+            ..Default::default()
+        });
+        assert!(matches!(
+            game.state(),
+            GameState::Paused {
+                selection: PauseOption::Resume,
+                ..
+            }
+        ));
+        let mut display = TestDisplay128x64::new();
+        render(&game, &mut display).unwrap();
+        assert!(display.lit_pixels() > 100);
+
+        game.update(InputState::default());
+        game.update(InputState {
+            p1_down: true,
+            ..Default::default()
+        });
+        assert!(matches!(
+            game.state(),
+            GameState::Paused {
+                selection: PauseOption::EndGame,
+                ..
+            }
+        ));
+        let mut display = TestDisplay128x64::new();
+        render(&game, &mut display).unwrap();
+        assert!(display.lit_pixels() > 100);
+
+        // 6. Deuce HUD rendering (10-10 and 20-20 double-digit scores)
+        game.set_scores_for_test(10, 10);
+        assert!(game.is_deuce());
+        let mut display = TestDisplay128x64::new();
+        render_arena(&game, &mut display, None).unwrap();
+        assert!(display.lit_pixels() > 100);
+
+        game.set_scores_for_test(20, 20);
+        let mut display = TestDisplay128x64::new();
+        render_arena(&game, &mut display, Some((12, true))).unwrap();
+        assert!(display.lit_pixels() > 100);
+
+        // 7. Game Over screens for all possible winners
         for winner in [Winner::Player1, Winner::Player2, Winner::Ai] {
             let mut display = TestDisplay128x64::new();
             render_game_over(&game, &mut display, winner).unwrap();
@@ -362,7 +549,7 @@ mod tests {
     #[test]
     fn score_formatting_handles_single_and_double_digits() {
         let mut buf = [0u8; 9];
-        assert_eq!(format_score_line(0, 7, &mut buf), "0 - 7");
-        assert_eq!(format_score_line(12, 9, &mut buf), "12 - 9");
+        assert_eq!(format_score_line(0, 11, &mut buf), "0 - 11");
+        assert_eq!(format_score_line(21, 20, &mut buf), "21 - 20");
     }
 }

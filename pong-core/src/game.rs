@@ -15,8 +15,17 @@ pub const RIGHT_PADDLE_X: i32 = SCREEN_WIDTH - 4 - PADDLE_WIDTH;
 /// Ball geometry (pixels).
 pub const BALL_SIZE: i32 = 3;
 
-/// Points required to win a match.
-pub const WINNING_SCORE: u8 = 7;
+/// Standard table tennis target score to win a game.
+pub const WINNING_SCORE: u8 = 11;
+
+/// Score at which a tied game enters deuce (win by 2, 1 serve each).
+pub const DEUCE_SCORE: u8 = 10;
+
+/// Hard score cap during extended deuce (first to 21 wins regardless of margin).
+pub const MAX_SCORE: u8 = 21;
+
+/// Number of consecutive serves per player before deuce.
+pub const SERVES_PER_TURN: u8 = 2;
 
 /// Fixed-point sub-pixel scale (4 fractional bits: 1 px = 16 units).
 const FP_SCALE: i32 = 16;
@@ -55,27 +64,72 @@ pub enum Winner {
     Ai,
 }
 
+/// Which side is currently serving.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Server {
+    Left,
+    Right,
+}
+
+impl Server {
+    pub const fn other(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+
+    pub const fn serves_right(self) -> bool {
+        matches!(self, Self::Left)
+    }
+}
+
+/// Menu options available while the match is paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseOption {
+    Resume,
+    EndGame,
+}
+
+/// Active match state preserved across a pause so resuming picks up seamlessly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeState {
+    Serving { frames_left: u8, serve_right: bool },
+    Playing,
+}
+
 /// High-level game state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameState {
     Title,
-    Serving { frames_left: u8, serve_right: bool },
+    Serving {
+        frames_left: u8,
+        serve_right: bool,
+    },
     Playing,
-    GameOver { winner: Winner, lockout_frames: u8 },
+    Paused {
+        selection: PauseOption,
+        resume_state: ResumeState,
+    },
+    GameOver {
+        winner: Winner,
+        lockout_frames: u8,
+    },
 }
 
-/// Snapshot of the 4 push buttons (true = pressed).
+/// Snapshot of the 5 push buttons (true = pressed).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InputState {
     pub p1_up: bool,
     pub p1_down: bool,
     pub p2_up: bool,
     pub p2_down: bool,
+    pub pause: bool,
 }
 
 impl InputState {
     pub const fn any_pressed(self) -> bool {
-        self.p1_up || self.p1_down || self.p2_up || self.p2_down
+        self.p1_up || self.p1_down || self.p2_up || self.p2_down || self.pause
     }
 }
 
@@ -86,6 +140,7 @@ pub struct Game {
     mode: GameMode,
     left_score: u8,
     right_score: u8,
+    initial_server: Server,
     left_paddle_y_fp: i32,
     right_paddle_y_fp: i32,
     ball_x_fp: i32,
@@ -114,6 +169,7 @@ impl Game {
             mode: GameMode::OnePlayerAi,
             left_score: 0,
             right_score: 0,
+            initial_server: Server::Left,
             left_paddle_y_fp: center_paddle_y_fp,
             right_paddle_y_fp: center_paddle_y_fp,
             ball_x_fp: center_ball_x_fp,
@@ -142,6 +198,40 @@ impl Game {
         self.right_score
     }
 
+    /// Returns `true` when both players have reached at least [`DEUCE_SCORE`] (10-10 or higher).
+    pub const fn is_deuce(&self) -> bool {
+        self.left_score >= DEUCE_SCORE && self.right_score >= DEUCE_SCORE
+    }
+
+    /// Returns which side holds the current serve under official table tennis rules:
+    /// 2 serves each regardless of who scores, switching to 1 serve each during deuce.
+    pub const fn current_server(&self) -> Server {
+        let total_points = (self.left_score as u16) + (self.right_score as u16);
+        let server_turn = if self.is_deuce() {
+            total_points
+        } else {
+            total_points / (SERVES_PER_TURN as u16)
+        };
+
+        if server_turn % 2 == 0 {
+            self.initial_server
+        } else {
+            self.initial_server.other()
+        }
+    }
+
+    /// Returns how many serves remain for the current server (including the active point):
+    /// `2` or `1` before deuce, and `1` during deuce.
+    pub const fn serves_remaining(&self) -> u8 {
+        if self.is_deuce() {
+            1
+        } else {
+            let total_points = (self.left_score as u16) + (self.right_score as u16);
+            let served_in_turn = (total_points % (SERVES_PER_TURN as u16)) as u8;
+            SERVES_PER_TURN - served_in_turn
+        }
+    }
+
     pub const fn left_paddle_y(&self) -> i32 {
         self.left_paddle_y_fp / FP_SCALE
     }
@@ -156,6 +246,12 @@ impl Game {
 
     pub const fn frame_count(&self) -> u32 {
         self.frame_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_scores_for_test(&mut self, left: u8, right: u8) {
+        self.left_score = left;
+        self.right_score = right;
     }
 
     /// Advances the simulation by one frame (designed for 30 FPS).
@@ -177,6 +273,10 @@ impl Game {
                 serve_right,
             } => self.update_serving(input, frames_left, serve_right),
             GameState::Playing => self.update_playing(input),
+            GameState::Paused {
+                selection,
+                resume_state,
+            } => self.update_paused(input, selection, resume_state),
             GameState::GameOver {
                 winner,
                 lockout_frames,
@@ -193,8 +293,9 @@ impl Game {
             (input.p2_up && !self.prev_input.p2_up) || (input.p2_down && !self.prev_input.p2_down);
         let p1_both_edge =
             (input.p1_up && input.p1_down) && !(self.prev_input.p1_up && self.prev_input.p1_down);
+        let pause_edge = input.pause && !self.prev_input.pause;
 
-        if p2_start_edge || p1_both_edge {
+        if p2_start_edge || p1_both_edge || pause_edge {
             self.start_match();
             return;
         }
@@ -207,13 +308,26 @@ impl Game {
     }
 
     fn start_match(&mut self) {
+        self.reset_court();
+        self.initial_server = if (self.next_rand() & 1) == 0 {
+            Server::Left
+        } else {
+            Server::Right
+        };
+        self.reset_ball_for_serve(self.current_server().serves_right());
+    }
+
+    fn reset_court(&mut self) {
         self.left_score = 0;
         self.right_score = 0;
         let center_y = Self::centered_paddle_y_fp();
         self.left_paddle_y_fp = center_y;
         self.right_paddle_y_fp = center_y;
-        let serve_right = (self.next_rand() & 1) == 0;
-        self.reset_ball_for_serve(serve_right);
+        let (bx, by) = Self::centered_ball_fp();
+        self.ball_x_fp = bx;
+        self.ball_y_fp = by;
+        self.ball_vx_fp = 0;
+        self.ball_vy_fp = 0;
     }
 
     fn reset_ball_for_serve(&mut self, serve_right: bool) {
@@ -229,6 +343,17 @@ impl Game {
     }
 
     fn update_serving(&mut self, input: InputState, frames_left: u8, serve_right: bool) {
+        if input.pause && !self.prev_input.pause {
+            self.state = GameState::Paused {
+                selection: PauseOption::Resume,
+                resume_state: ResumeState::Serving {
+                    frames_left,
+                    serve_right,
+                },
+            };
+            return;
+        }
+
         self.update_paddles(input);
 
         if frames_left <= 1 {
@@ -249,6 +374,14 @@ impl Game {
     }
 
     fn update_playing(&mut self, input: InputState) {
+        if input.pause && !self.prev_input.pause {
+            self.state = GameState::Paused {
+                selection: PauseOption::Resume,
+                resume_state: ResumeState::Playing,
+            };
+            return;
+        }
+
         self.update_paddles(input);
 
         // Advance ball
@@ -297,6 +430,53 @@ impl Game {
         }
     }
 
+    fn update_paused(
+        &mut self,
+        input: InputState,
+        selection: PauseOption,
+        resume_state: ResumeState,
+    ) {
+        let up_edge =
+            (input.p1_up && !self.prev_input.p1_up) || (input.p2_up && !self.prev_input.p2_up);
+        let down_edge = (input.p1_down && !self.prev_input.p1_down)
+            || (input.p2_down && !self.prev_input.p2_down);
+        let pause_edge = input.pause && !self.prev_input.pause;
+
+        if pause_edge {
+            match selection {
+                PauseOption::Resume => {
+                    self.state = match resume_state {
+                        ResumeState::Serving {
+                            frames_left,
+                            serve_right,
+                        } => GameState::Serving {
+                            frames_left,
+                            serve_right,
+                        },
+                        ResumeState::Playing => GameState::Playing,
+                    };
+                }
+                PauseOption::EndGame => {
+                    self.reset_court();
+                    self.state = GameState::Title;
+                }
+            }
+            return;
+        }
+
+        if up_edge {
+            self.state = GameState::Paused {
+                selection: PauseOption::Resume,
+                resume_state,
+            };
+        } else if down_edge {
+            self.state = GameState::Paused {
+                selection: PauseOption::EndGame,
+                resume_state,
+            };
+        }
+    }
+
     fn update_game_over(&mut self, input: InputState, winner: Winner, lockout_frames: u8) {
         if lockout_frames > 0 {
             self.state = GameState::GameOver {
@@ -309,7 +489,8 @@ impl Game {
         let any_edge = (input.p1_up && !self.prev_input.p1_up)
             || (input.p1_down && !self.prev_input.p1_down)
             || (input.p2_up && !self.prev_input.p2_up)
-            || (input.p2_down && !self.prev_input.p2_down);
+            || (input.p2_down && !self.prev_input.p2_down)
+            || (input.pause && !self.prev_input.pause);
 
         if any_edge {
             self.state = GameState::Title;
@@ -391,31 +572,41 @@ impl Game {
     fn score_point(&mut self, left_scored: bool) {
         if left_scored {
             self.left_score = self.left_score.saturating_add(1);
-            if self.left_score >= WINNING_SCORE {
-                self.state = GameState::GameOver {
-                    winner: Winner::Player1,
-                    lockout_frames: GAME_OVER_LOCKOUT_FRAMES,
-                };
-                return;
-            }
-            // Serve toward the player who just conceded (right side).
-            self.reset_ball_for_serve(true);
         } else {
             self.right_score = self.right_score.saturating_add(1);
-            if self.right_score >= WINNING_SCORE {
-                let winner = match self.mode {
-                    GameMode::OnePlayerAi => Winner::Ai,
-                    GameMode::TwoPlayer => Winner::Player2,
-                };
-                self.state = GameState::GameOver {
-                    winner,
-                    lockout_frames: GAME_OVER_LOCKOUT_FRAMES,
-                };
-                return;
-            }
-            // Serve toward the player who just conceded (left side).
-            self.reset_ball_for_serve(false);
         }
+
+        if let Some(winner) = self.check_winner() {
+            self.state = GameState::GameOver {
+                winner,
+                lockout_frames: GAME_OVER_LOCKOUT_FRAMES,
+            };
+            return;
+        }
+
+        let serve_right = self.current_server().serves_right();
+        self.reset_ball_for_serve(serve_right);
+    }
+
+    const fn check_winner(&self) -> Option<Winner> {
+        let left_won = self.left_score >= MAX_SCORE
+            || (self.left_score >= WINNING_SCORE
+                && self.left_score.saturating_sub(self.right_score) >= 2);
+        if left_won {
+            return Some(Winner::Player1);
+        }
+
+        let right_won = self.right_score >= MAX_SCORE
+            || (self.right_score >= WINNING_SCORE
+                && self.right_score.saturating_sub(self.left_score) >= 2);
+        if right_won {
+            return Some(match self.mode {
+                GameMode::OnePlayerAi => Winner::Ai,
+                GameMode::TwoPlayer => Winner::Player2,
+            });
+        }
+
+        None
     }
 
     const fn clamp_paddle_y_fp(y_fp: i32) -> i32 {
@@ -619,6 +810,355 @@ mod tests {
         assert!(
             game.right_paddle_y() < initial_ai_y,
             "AI paddle should move up toward incoming high ball"
+        );
+    }
+
+    #[test]
+    fn table_tennis_first_to_11_wins_by_at_least_two() {
+        let mut game = Game::new();
+        game.mode = GameMode::TwoPlayer;
+        game.state = GameState::Playing;
+        game.left_score = 10;
+        game.right_score = 9;
+        assert!(!game.is_deuce());
+
+        game.score_point(true);
+        assert_eq!(game.left_score(), 11);
+        assert_eq!(game.right_score(), 9);
+        assert_eq!(
+            game.state(),
+            GameState::GameOver {
+                winner: Winner::Player1,
+                lockout_frames: GAME_OVER_LOCKOUT_FRAMES,
+            }
+        );
+    }
+
+    #[test]
+    fn deuce_at_10_10_requires_two_point_lead_and_caps_at_21() {
+        let mut game = Game::new();
+        game.mode = GameMode::TwoPlayer;
+        game.state = GameState::Playing;
+        game.left_score = 10;
+        game.right_score = 9;
+
+        // Right scores -> 10-10 deuce
+        game.score_point(false);
+        assert_eq!((game.left_score(), game.right_score()), (10, 10));
+        assert!(game.is_deuce());
+        assert!(matches!(game.state(), GameState::Serving { .. }));
+
+        // 11-10 does not win
+        game.score_point(true);
+        assert_eq!((game.left_score(), game.right_score()), (11, 10));
+        assert!(game.is_deuce());
+        assert!(matches!(game.state(), GameState::Serving { .. }));
+
+        // 11-11 tied again
+        game.score_point(false);
+        assert_eq!((game.left_score(), game.right_score()), (11, 11));
+        assert!(matches!(game.state(), GameState::Serving { .. }));
+
+        // Climb to 20-20 alternating points (never reaches a 2-point lead)
+        for _ in 0..9 {
+            game.score_point(true);
+            assert!(matches!(game.state(), GameState::Serving { .. }));
+            game.score_point(false);
+            assert!(matches!(game.state(), GameState::Serving { .. }));
+        }
+        assert_eq!((game.left_score(), game.right_score()), (20, 20));
+        assert!(game.is_deuce());
+
+        // Next point hits MAX_SCORE (21) and immediately wins even by 1 point
+        game.score_point(false);
+        assert_eq!((game.left_score(), game.right_score()), (20, 21));
+        assert_eq!(
+            game.state(),
+            GameState::GameOver {
+                winner: Winner::Player2,
+                lockout_frames: GAME_OVER_LOCKOUT_FRAMES,
+            }
+        );
+
+        // Also verify winning by 2 in mid-deuce (e.g., 13-11)
+        let mut mid_deuce = Game::new();
+        mid_deuce.mode = GameMode::OnePlayerAi;
+        mid_deuce.left_score = 11;
+        mid_deuce.right_score = 11;
+        mid_deuce.score_point(true);
+        assert!(matches!(mid_deuce.state(), GameState::Serving { .. }));
+        mid_deuce.score_point(true);
+        assert_eq!(
+            mid_deuce.state(),
+            GameState::GameOver {
+                winner: Winner::Player1,
+                lockout_frames: GAME_OVER_LOCKOUT_FRAMES,
+            }
+        );
+    }
+
+    #[test]
+    fn serve_rotates_every_two_points_regardless_of_scorer_and_every_one_in_deuce() {
+        let mut game = Game::new();
+        game.initial_server = Server::Left;
+        game.left_score = 0;
+        game.right_score = 0;
+
+        // 0-0: Left serves (2 remaining)
+        assert_eq!(game.current_server(), Server::Left);
+        assert_eq!(game.serves_remaining(), 2);
+
+        // Right scores -> 0-1: still Left's serve (1 remaining)
+        game.score_point(false);
+        assert_eq!(game.current_server(), Server::Left);
+        assert_eq!(game.serves_remaining(), 1);
+        assert_eq!(
+            game.state(),
+            GameState::Serving {
+                frames_left: SERVE_PAUSE_FRAMES,
+                serve_right: true,
+            }
+        );
+
+        // Left scores -> 1-1 (total 2): switches to Right (2 remaining)
+        game.score_point(true);
+        assert_eq!(game.current_server(), Server::Right);
+        assert_eq!(game.serves_remaining(), 2);
+        assert_eq!(
+            game.state(),
+            GameState::Serving {
+                frames_left: SERVE_PAUSE_FRAMES,
+                serve_right: false,
+            }
+        );
+
+        // Left scores -> 2-1 (total 3): still Right's serve (1 remaining)
+        game.score_point(true);
+        assert_eq!(game.current_server(), Server::Right);
+        assert_eq!(game.serves_remaining(), 1);
+        assert_eq!(
+            game.state(),
+            GameState::Serving {
+                frames_left: SERVE_PAUSE_FRAMES,
+                serve_right: false,
+            }
+        );
+
+        // Right scores -> 2-2 (total 4): back to Left (2 remaining)
+        game.score_point(false);
+        assert_eq!(game.current_server(), Server::Left);
+        assert_eq!(game.serves_remaining(), 2);
+        assert_eq!(
+            game.state(),
+            GameState::Serving {
+                frames_left: SERVE_PAUSE_FRAMES,
+                serve_right: true,
+            }
+        );
+
+        // Jump to 9-9 (total 18: 18/2 = 9 odd -> Right's 1st serve)
+        game.left_score = 9;
+        game.right_score = 9;
+        assert_eq!(game.current_server(), Server::Right);
+        assert_eq!(game.serves_remaining(), 2);
+
+        // 10-9 (total 19 -> Right's 2nd serve)
+        game.score_point(true);
+        assert_eq!(game.current_server(), Server::Right);
+        assert_eq!(game.serves_remaining(), 1);
+
+        // 10-10 (deuce! total 20 -> Left's 1 serve)
+        game.score_point(false);
+        assert!(game.is_deuce());
+        assert_eq!(game.current_server(), Server::Left);
+        assert_eq!(game.serves_remaining(), 1);
+        assert_eq!(
+            game.state(),
+            GameState::Serving {
+                frames_left: SERVE_PAUSE_FRAMES,
+                serve_right: true,
+            }
+        );
+
+        // 11-10 (deuce, total 21 -> Right's 1 serve)
+        game.score_point(true);
+        assert_eq!(game.current_server(), Server::Right);
+        assert_eq!(game.serves_remaining(), 1);
+        assert_eq!(
+            game.state(),
+            GameState::Serving {
+                frames_left: SERVE_PAUSE_FRAMES,
+                serve_right: false,
+            }
+        );
+
+        // 11-11 (deuce, total 22 -> Left's 1 serve)
+        game.score_point(false);
+        assert_eq!(game.current_server(), Server::Left);
+        assert_eq!(game.serves_remaining(), 1);
+    }
+
+    #[test]
+    fn pause_freezes_playing_game_and_can_resume_or_end() {
+        let mut game = Game::new();
+        game.mode = GameMode::TwoPlayer;
+        game.state = GameState::Playing;
+        game.left_score = 4;
+        game.right_score = 3;
+        game.ball_x_fp = 50 * FP_SCALE;
+        game.ball_y_fp = 25 * FP_SCALE;
+        game.ball_vx_fp = BALL_BASE_VX_FP;
+        game.ball_vy_fp = 12;
+        let saved_ball = game.ball_pos();
+        let saved_p1 = game.left_paddle_y();
+
+        // Press Pause
+        game.update(InputState {
+            pause: true,
+            p1_up: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            game.state(),
+            GameState::Paused {
+                selection: PauseOption::Resume,
+                resume_state: ResumeState::Playing,
+            }
+        );
+        // Simulation must be frozen
+        assert_eq!(game.ball_pos(), saved_ball);
+        assert_eq!(game.left_paddle_y(), saved_p1);
+
+        // Holding Pause should not immediately resume
+        game.update(InputState {
+            pause: true,
+            ..Default::default()
+        });
+        assert!(matches!(game.state(), GameState::Paused { .. }));
+
+        // Release Pause, then press Pause again to Resume
+        game.update(InputState::default());
+        game.update(InputState {
+            pause: true,
+            ..Default::default()
+        });
+        assert_eq!(game.state(), GameState::Playing);
+        assert_eq!(game.ball_pos(), saved_ball);
+
+        // Release Pause, advance 1 frame to verify motion resumes
+        game.update(InputState::default());
+        assert_ne!(game.ball_pos(), saved_ball);
+
+        // Pause again, navigate down to EndGame, confirm with Pause
+        game.update(InputState {
+            pause: true,
+            ..Default::default()
+        });
+        game.update(InputState::default());
+        game.update(InputState {
+            p1_down: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            game.state(),
+            GameState::Paused {
+                selection: PauseOption::EndGame,
+                resume_state: ResumeState::Playing,
+            }
+        );
+
+        // Navigate back up with P2 Up, then back down with P2 Down
+        game.update(InputState::default());
+        game.update(InputState {
+            p2_up: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            game.state(),
+            GameState::Paused {
+                selection: PauseOption::Resume,
+                resume_state: ResumeState::Playing,
+            }
+        );
+        game.update(InputState::default());
+        game.update(InputState {
+            p2_down: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            game.state(),
+            GameState::Paused {
+                selection: PauseOption::EndGame,
+                resume_state: ResumeState::Playing,
+            }
+        );
+
+        // Confirm EndGame -> returns to Title and resets scores
+        game.update(InputState::default());
+        game.update(InputState {
+            pause: true,
+            ..Default::default()
+        });
+        assert_eq!(game.state(), GameState::Title);
+        assert_eq!((game.left_score(), game.right_score()), (0, 0));
+    }
+
+    #[test]
+    fn pause_during_serving_preserves_serve_countdown() {
+        let mut game = Game::new();
+        game.update(InputState {
+            pause: true,
+            ..Default::default()
+        });
+        let GameState::Serving {
+            frames_left,
+            serve_right,
+        } = game.state()
+        else {
+            panic!("expected Serving after pressing pause/start on Title");
+        };
+
+        // Release and advance 3 frames
+        game.update(InputState::default());
+        game.update(InputState::default());
+        game.update(InputState::default());
+        let expected_frames = frames_left - 3;
+        assert_eq!(
+            game.state(),
+            GameState::Serving {
+                frames_left: expected_frames,
+                serve_right,
+            }
+        );
+
+        // Pause during serve
+        game.update(InputState {
+            pause: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            game.state(),
+            GameState::Paused {
+                selection: PauseOption::Resume,
+                resume_state: ResumeState::Serving {
+                    frames_left: expected_frames,
+                    serve_right,
+                },
+            }
+        );
+
+        // Release and resume
+        game.update(InputState::default());
+        game.update(InputState {
+            pause: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            game.state(),
+            GameState::Serving {
+                frames_left: expected_frames,
+                serve_right,
+            }
         );
     }
 }
