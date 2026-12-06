@@ -23,8 +23,6 @@ Splitting the game logic into `pong-core` lets you iterate and run full unit & r
 
 ## Hardware Wiring (ESP32 DevKit V1)
 
-![ESP32 Ping Pong Wiring Diagram](docs/wiring_Diagram.png)
-
 ### 0.96" SSD1306 I2C OLED Display (128×64)
 
 | OLED Pin | ESP32 Pin | Notes                       |
@@ -61,11 +59,13 @@ Uses the ESP32's built-in internal pull-up resistors (`Pull::Up`), so **no exter
   - Press **Pause**, **P2 Up**, **P2 Down**, or **P1 Up + P1 Down together** to confirm.
   - Selecting **`BROWSER`** powers off the OLED display and streams the match over USB Serial to your laptop browser (turning the ESP32 into a hardware controller).
 - **Browser Display Mode (`web/index.html`)**:
+  ![Browser Displays](docs/Browser_landing.png)
+  ![Browser Displays](docs/OnBrowserDisplay.jpg)
   - Serve the `web/` folder locally (`python -m http.server 8080 --directory web`, or run the VS Code task `web: Serve Browser Display (localhost:8080)`) and open `http://localhost:8080` in Chrome or Edge.
   - Click **Connect ESP32**, pick the ESP32 COM port, and select **`BROWSER`** on the ESP32 Title screen.
   - Renders smoothly at your monitor's native refresh rate (60–144+ Hz) using sub-pixel interpolation, with Table Tennis / Classic OLED themes and optional Web Audio sound effects.
   - Click **Revert to OLED Display** in the browser (or select `REVERT TO OLED` on the Title screen using the ESP32 buttons) at any time to switch back to the OLED.
-  - *(Note: close `espflash` serial monitor before connecting in Chrome/Edge, since only one app can hold a COM port at a time.)*
+  - _(Note: close `espflash` serial monitor before connecting in Chrome/Edge, since only one app can hold a COM port at a time.)_
 - **In-Game (Table Tennis Rules)**:
   - First player to **11 points** wins (with at least a 2-point lead).
   - **Deuce (10–10)**: When tied at `10 - 10`, the game enters deuce (`DEUCE` shown on screen) and continues until one player leads by **2 points**, capped at **21 points** (first to 21 wins immediately even at `21 - 20`).
