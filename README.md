@@ -23,6 +23,8 @@ Splitting the game logic into `pong-core` lets you iterate and run full unit & r
 
 ## Hardware Wiring (ESP32 DevKit V1)
 
+![Hardware Wiring Diagram](docs/wiring_Diagram.png)
+
 ### 0.96" SSD1306 I2C OLED Display (128×64)
 
 | OLED Pin | ESP32 Pin | Notes                       |
