@@ -1,0 +1,27 @@
+[package]
+name = "esp32-pingpong"
+version = "0.1.0"
+edition = "2021"
+description = "Bare-metal ESP32 Ping Pong firmware driving a 0.96-inch SSD1306 I2C OLED display"
+
+[dependencies]
+pong-core = { path = "../pong-core" }
+esp-hal = { version = "1.2", features = ["esp32"] }
+esp-bootloader-esp-idf = { version = "0.6", features = ["esp32"] }
+esp-backtrace = { version = "0.20", features = ["esp32", "panic-handler", "println"] }
+esp-println = { version = "0.18", features = ["esp32"] }
+ssd1306 = "0.10"
+embedded-graphics = "0.8"
+
+[profile.dev]
+# Rust debug builds on ESP32 can be too slow for real-time display loops without basic optimization.
+opt-level = "s"
+
+[profile.release]
+codegen-units = 1
+debug = 2
+debug-assertions = false
+incremental = false
+lto = "fat"
+opt-level = "s"
+overflow-checks = false

@@ -1,0 +1,624 @@
+/// Display dimensions for a 0.96" 128x64 SSD1306 OLED.
+pub const SCREEN_WIDTH: i32 = 128;
+pub const SCREEN_HEIGHT: i32 = 64;
+
+/// Playable vertical bounds (leaving 1px top and bottom borders at y=0 and y=63).
+pub const PLAY_TOP: i32 = 1;
+pub const PLAY_BOTTOM: i32 = SCREEN_HEIGHT - 1;
+
+/// Paddle geometry (pixels).
+pub const PADDLE_WIDTH: i32 = 3;
+pub const PADDLE_HEIGHT: i32 = 14;
+pub const LEFT_PADDLE_X: i32 = 4;
+pub const RIGHT_PADDLE_X: i32 = SCREEN_WIDTH - 4 - PADDLE_WIDTH;
+
+/// Ball geometry (pixels).
+pub const BALL_SIZE: i32 = 3;
+
+/// Points required to win a match.
+pub const WINNING_SCORE: u8 = 7;
+
+/// Fixed-point sub-pixel scale (4 fractional bits: 1 px = 16 units).
+const FP_SCALE: i32 = 16;
+
+const PLAY_TOP_FP: i32 = PLAY_TOP * FP_SCALE;
+const PLAY_BOTTOM_FP: i32 = PLAY_BOTTOM * FP_SCALE;
+const PADDLE_HEIGHT_FP: i32 = PADDLE_HEIGHT * FP_SCALE;
+const BALL_SIZE_FP: i32 = BALL_SIZE * FP_SCALE;
+
+/// Movement tuning for a 30 FPS fixed-timestep loop.
+const PADDLE_SPEED_FP: i32 = 36; // 2.25 px/frame
+const AI_MAX_SPEED_FP: i32 = 26; // 1.625 px/frame (fair & beatable)
+const AI_DEADZONE_FP: i32 = 24; // 1.5 px deadzone to avoid jitter
+
+const BALL_BASE_VX_FP: i32 = 28; // 1.75 px/frame
+const BALL_RALLY_ACCEL_FP: i32 = 3; // +0.1875 px/frame per paddle hit
+const BALL_MAX_VX_FP: i32 = 64; // 4.0 px/frame cap
+const BALL_MAX_VY_FP: i32 = 44; // 2.75 px/frame vertical cap
+
+/// State pause durations in frames (at 30 FPS).
+const SERVE_PAUSE_FRAMES: u8 = 24; // ~0.8 s
+const GAME_OVER_LOCKOUT_FRAMES: u8 = 18; // ~0.6 s
+
+/// Playable game mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameMode {
+    OnePlayerAi,
+    TwoPlayer,
+}
+
+/// Winner of a finished match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Winner {
+    Player1,
+    Player2,
+    Ai,
+}
+
+/// High-level game state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameState {
+    Title,
+    Serving { frames_left: u8, serve_right: bool },
+    Playing,
+    GameOver { winner: Winner, lockout_frames: u8 },
+}
+
+/// Snapshot of the 4 push buttons (true = pressed).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputState {
+    pub p1_up: bool,
+    pub p1_down: bool,
+    pub p2_up: bool,
+    pub p2_down: bool,
+}
+
+impl InputState {
+    pub const fn any_pressed(self) -> bool {
+        self.p1_up || self.p1_down || self.p2_up || self.p2_down
+    }
+}
+
+/// Deterministic fixed-point Ping Pong game state.
+#[derive(Debug, Clone)]
+pub struct Game {
+    state: GameState,
+    mode: GameMode,
+    left_score: u8,
+    right_score: u8,
+    left_paddle_y_fp: i32,
+    right_paddle_y_fp: i32,
+    ball_x_fp: i32,
+    ball_y_fp: i32,
+    ball_vx_fp: i32,
+    ball_vy_fp: i32,
+    prev_input: InputState,
+    frame_count: u32,
+    rng_state: u32,
+}
+
+impl Default for Game {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Game {
+    /// Creates a new game starting on the Title screen.
+    pub fn new() -> Self {
+        let center_paddle_y_fp = Self::centered_paddle_y_fp();
+        let (center_ball_x_fp, center_ball_y_fp) = Self::centered_ball_fp();
+
+        Self {
+            state: GameState::Title,
+            mode: GameMode::OnePlayerAi,
+            left_score: 0,
+            right_score: 0,
+            left_paddle_y_fp: center_paddle_y_fp,
+            right_paddle_y_fp: center_paddle_y_fp,
+            ball_x_fp: center_ball_x_fp,
+            ball_y_fp: center_ball_y_fp,
+            ball_vx_fp: 0,
+            ball_vy_fp: 0,
+            prev_input: InputState::default(),
+            frame_count: 0,
+            rng_state: 0xA3C5_9E1D,
+        }
+    }
+
+    pub const fn state(&self) -> GameState {
+        self.state
+    }
+
+    pub const fn mode(&self) -> GameMode {
+        self.mode
+    }
+
+    pub const fn left_score(&self) -> u8 {
+        self.left_score
+    }
+
+    pub const fn right_score(&self) -> u8 {
+        self.right_score
+    }
+
+    pub const fn left_paddle_y(&self) -> i32 {
+        self.left_paddle_y_fp / FP_SCALE
+    }
+
+    pub const fn right_paddle_y(&self) -> i32 {
+        self.right_paddle_y_fp / FP_SCALE
+    }
+
+    pub const fn ball_pos(&self) -> (i32, i32) {
+        (self.ball_x_fp / FP_SCALE, self.ball_y_fp / FP_SCALE)
+    }
+
+    pub const fn frame_count(&self) -> u32 {
+        self.frame_count
+    }
+
+    /// Advances the simulation by one frame (designed for 30 FPS).
+    pub fn update(&mut self, input: InputState) {
+        self.frame_count = self.frame_count.wrapping_add(1);
+
+        // Mix user button timing into the PRNG so serves vary naturally across games.
+        if input.any_pressed() && input != self.prev_input {
+            self.rng_state ^= self.frame_count.wrapping_mul(0x9E37_79B9);
+            if self.rng_state == 0 {
+                self.rng_state = 0xA3C5_9E1D;
+            }
+        }
+
+        match self.state {
+            GameState::Title => self.update_title(input),
+            GameState::Serving {
+                frames_left,
+                serve_right,
+            } => self.update_serving(input, frames_left, serve_right),
+            GameState::Playing => self.update_playing(input),
+            GameState::GameOver {
+                winner,
+                lockout_frames,
+            } => self.update_game_over(input, winner, lockout_frames),
+        }
+
+        self.prev_input = input;
+    }
+
+    fn update_title(&mut self, input: InputState) {
+        let p1_up_edge = input.p1_up && !self.prev_input.p1_up;
+        let p1_down_edge = input.p1_down && !self.prev_input.p1_down;
+        let p2_start_edge =
+            (input.p2_up && !self.prev_input.p2_up) || (input.p2_down && !self.prev_input.p2_down);
+        let p1_both_edge =
+            (input.p1_up && input.p1_down) && !(self.prev_input.p1_up && self.prev_input.p1_down);
+
+        if p2_start_edge || p1_both_edge {
+            self.start_match();
+            return;
+        }
+
+        if p1_up_edge {
+            self.mode = GameMode::OnePlayerAi;
+        } else if p1_down_edge {
+            self.mode = GameMode::TwoPlayer;
+        }
+    }
+
+    fn start_match(&mut self) {
+        self.left_score = 0;
+        self.right_score = 0;
+        let center_y = Self::centered_paddle_y_fp();
+        self.left_paddle_y_fp = center_y;
+        self.right_paddle_y_fp = center_y;
+        let serve_right = (self.next_rand() & 1) == 0;
+        self.reset_ball_for_serve(serve_right);
+    }
+
+    fn reset_ball_for_serve(&mut self, serve_right: bool) {
+        let (bx, by) = Self::centered_ball_fp();
+        self.ball_x_fp = bx;
+        self.ball_y_fp = by;
+        self.ball_vx_fp = 0;
+        self.ball_vy_fp = 0;
+        self.state = GameState::Serving {
+            frames_left: SERVE_PAUSE_FRAMES,
+            serve_right,
+        };
+    }
+
+    fn update_serving(&mut self, input: InputState, frames_left: u8, serve_right: bool) {
+        self.update_paddles(input);
+
+        if frames_left <= 1 {
+            let dir = if serve_right { 1 } else { -1 };
+            self.ball_vx_fp = dir * BALL_BASE_VX_FP;
+            // Pick an initial vertical velocity in {-18, -12, -6, 6, 12, 18}.
+            let r = self.next_rand();
+            let mag = (((r >> 1) % 3) as i32 + 1) * 6;
+            let sign = if (r & 1) == 0 { 1 } else { -1 };
+            self.ball_vy_fp = sign * mag;
+            self.state = GameState::Playing;
+        } else {
+            self.state = GameState::Serving {
+                frames_left: frames_left - 1,
+                serve_right,
+            };
+        }
+    }
+
+    fn update_playing(&mut self, input: InputState) {
+        self.update_paddles(input);
+
+        // Advance ball
+        self.ball_x_fp += self.ball_vx_fp;
+        self.ball_y_fp += self.ball_vy_fp;
+
+        // Top / bottom wall reflection
+        let max_ball_y_fp = PLAY_BOTTOM_FP - BALL_SIZE_FP;
+        if self.ball_y_fp <= PLAY_TOP_FP {
+            self.ball_y_fp = PLAY_TOP_FP;
+            self.ball_vy_fp = self.ball_vy_fp.abs();
+        } else if self.ball_y_fp >= max_ball_y_fp {
+            self.ball_y_fp = max_ball_y_fp;
+            self.ball_vy_fp = -self.ball_vy_fp.abs();
+        }
+
+        // Left paddle collision (only while traveling left)
+        let left_paddle_right_fp = (LEFT_PADDLE_X + PADDLE_WIDTH) * FP_SCALE;
+        let left_paddle_left_fp = LEFT_PADDLE_X * FP_SCALE;
+        if self.ball_vx_fp < 0
+            && self.ball_x_fp <= left_paddle_right_fp
+            && self.ball_x_fp + BALL_SIZE_FP >= left_paddle_left_fp
+            && self.ball_overlaps_paddle_y(self.left_paddle_y_fp)
+        {
+            self.ball_x_fp = left_paddle_right_fp;
+            self.bounce_off_paddle(self.left_paddle_y_fp, true);
+        }
+
+        // Right paddle collision (only while traveling right)
+        let right_paddle_left_fp = RIGHT_PADDLE_X * FP_SCALE;
+        let right_paddle_right_fp = (RIGHT_PADDLE_X + PADDLE_WIDTH) * FP_SCALE;
+        if self.ball_vx_fp > 0
+            && self.ball_x_fp + BALL_SIZE_FP >= right_paddle_left_fp
+            && self.ball_x_fp <= right_paddle_right_fp
+            && self.ball_overlaps_paddle_y(self.right_paddle_y_fp)
+        {
+            self.ball_x_fp = right_paddle_left_fp - BALL_SIZE_FP;
+            self.bounce_off_paddle(self.right_paddle_y_fp, false);
+        }
+
+        // Scoring check
+        if self.ball_x_fp + BALL_SIZE_FP <= 0 {
+            self.score_point(false);
+        } else if self.ball_x_fp >= SCREEN_WIDTH * FP_SCALE {
+            self.score_point(true);
+        }
+    }
+
+    fn update_game_over(&mut self, input: InputState, winner: Winner, lockout_frames: u8) {
+        if lockout_frames > 0 {
+            self.state = GameState::GameOver {
+                winner,
+                lockout_frames: lockout_frames - 1,
+            };
+            return;
+        }
+
+        let any_edge = (input.p1_up && !self.prev_input.p1_up)
+            || (input.p1_down && !self.prev_input.p1_down)
+            || (input.p2_up && !self.prev_input.p2_up)
+            || (input.p2_down && !self.prev_input.p2_down);
+
+        if any_edge {
+            self.state = GameState::Title;
+        }
+    }
+
+    fn update_paddles(&mut self, input: InputState) {
+        // Left paddle (Player 1)
+        let mut p1_delta = 0;
+        if input.p1_up {
+            p1_delta -= PADDLE_SPEED_FP;
+        }
+        if input.p1_down {
+            p1_delta += PADDLE_SPEED_FP;
+        }
+        self.left_paddle_y_fp = Self::clamp_paddle_y_fp(self.left_paddle_y_fp + p1_delta);
+
+        // Right paddle (Player 2 or AI)
+        match self.mode {
+            GameMode::TwoPlayer => {
+                let mut p2_delta = 0;
+                if input.p2_up {
+                    p2_delta -= PADDLE_SPEED_FP;
+                }
+                if input.p2_down {
+                    p2_delta += PADDLE_SPEED_FP;
+                }
+                self.right_paddle_y_fp = Self::clamp_paddle_y_fp(self.right_paddle_y_fp + p2_delta);
+            }
+            GameMode::OnePlayerAi => {
+                self.update_ai_paddle();
+            }
+        }
+    }
+
+    fn update_ai_paddle(&mut self) {
+        let paddle_center_fp = self.right_paddle_y_fp + PADDLE_HEIGHT_FP / 2;
+        let target_center_fp = if self.ball_vx_fp > 0 {
+            self.ball_y_fp + BALL_SIZE_FP / 2
+        } else {
+            // Drift gently toward vertical center when the ball is heading away.
+            (PLAY_TOP_FP + PLAY_BOTTOM_FP) / 2
+        };
+
+        let diff = target_center_fp - paddle_center_fp;
+        if diff.abs() <= AI_DEADZONE_FP {
+            return;
+        }
+
+        let step = if self.ball_vx_fp > 0 {
+            diff.clamp(-AI_MAX_SPEED_FP, AI_MAX_SPEED_FP)
+        } else {
+            let return_speed = AI_MAX_SPEED_FP / 2;
+            diff.clamp(-return_speed, return_speed)
+        };
+
+        self.right_paddle_y_fp = Self::clamp_paddle_y_fp(self.right_paddle_y_fp + step);
+    }
+
+    fn ball_overlaps_paddle_y(&self, paddle_y_fp: i32) -> bool {
+        self.ball_y_fp + BALL_SIZE_FP >= paddle_y_fp
+            && self.ball_y_fp <= paddle_y_fp + PADDLE_HEIGHT_FP
+    }
+
+    fn bounce_off_paddle(&mut self, paddle_y_fp: i32, send_right: bool) {
+        let next_speed = (self.ball_vx_fp.abs() + BALL_RALLY_ACCEL_FP).min(BALL_MAX_VX_FP);
+        self.ball_vx_fp = if send_right { next_speed } else { -next_speed };
+
+        let paddle_center_fp = paddle_y_fp + PADDLE_HEIGHT_FP / 2;
+        let ball_center_fp = self.ball_y_fp + BALL_SIZE_FP / 2;
+        let offset_fp = ball_center_fp - paddle_center_fp;
+
+        // Scale hit offset into vertical velocity so edge hits deflect steeply.
+        let half_span_fp = (PADDLE_HEIGHT_FP + BALL_SIZE_FP) / 2;
+        let deflected_vy = (offset_fp * BALL_MAX_VY_FP) / half_span_fp;
+        self.ball_vy_fp = deflected_vy.clamp(-BALL_MAX_VY_FP, BALL_MAX_VY_FP);
+    }
+
+    fn score_point(&mut self, left_scored: bool) {
+        if left_scored {
+            self.left_score = self.left_score.saturating_add(1);
+            if self.left_score >= WINNING_SCORE {
+                self.state = GameState::GameOver {
+                    winner: Winner::Player1,
+                    lockout_frames: GAME_OVER_LOCKOUT_FRAMES,
+                };
+                return;
+            }
+            // Serve toward the player who just conceded (right side).
+            self.reset_ball_for_serve(true);
+        } else {
+            self.right_score = self.right_score.saturating_add(1);
+            if self.right_score >= WINNING_SCORE {
+                let winner = match self.mode {
+                    GameMode::OnePlayerAi => Winner::Ai,
+                    GameMode::TwoPlayer => Winner::Player2,
+                };
+                self.state = GameState::GameOver {
+                    winner,
+                    lockout_frames: GAME_OVER_LOCKOUT_FRAMES,
+                };
+                return;
+            }
+            // Serve toward the player who just conceded (left side).
+            self.reset_ball_for_serve(false);
+        }
+    }
+
+    const fn clamp_paddle_y_fp(y_fp: i32) -> i32 {
+        let max_y = PLAY_BOTTOM_FP - PADDLE_HEIGHT_FP;
+        if y_fp < PLAY_TOP_FP {
+            PLAY_TOP_FP
+        } else if y_fp > max_y {
+            max_y
+        } else {
+            y_fp
+        }
+    }
+
+    const fn centered_paddle_y_fp() -> i32 {
+        (PLAY_TOP_FP + PLAY_BOTTOM_FP - PADDLE_HEIGHT_FP) / 2
+    }
+
+    const fn centered_ball_fp() -> (i32, i32) {
+        (
+            (SCREEN_WIDTH * FP_SCALE - BALL_SIZE_FP) / 2,
+            (PLAY_TOP_FP + PLAY_BOTTOM_FP - BALL_SIZE_FP) / 2,
+        )
+    }
+
+    fn next_rand(&mut self) -> u32 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng_state = x;
+        x
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn advance_until_playing(game: &mut Game) {
+        for _ in 0..40 {
+            if game.state() == GameState::Playing {
+                return;
+            }
+            game.update(InputState::default());
+        }
+        panic!("game never transitioned to Playing: {:?}", game.state());
+    }
+
+    #[test]
+    fn title_mode_selection_and_start_via_p2() {
+        let mut game = Game::new();
+        assert_eq!(game.state(), GameState::Title);
+        assert_eq!(game.mode(), GameMode::OnePlayerAi);
+
+        // Select 2P with P1 Down
+        game.update(InputState {
+            p1_down: true,
+            ..Default::default()
+        });
+        assert_eq!(game.mode(), GameMode::TwoPlayer);
+
+        // Select 1P with P1 Up
+        game.update(InputState {
+            p1_up: true,
+            ..Default::default()
+        });
+        assert_eq!(game.mode(), GameMode::OnePlayerAi);
+
+        // Release and press P2 Up to start
+        game.update(InputState::default());
+        game.update(InputState {
+            p2_up: true,
+            ..Default::default()
+        });
+        assert!(matches!(game.state(), GameState::Serving { .. }));
+    }
+
+    #[test]
+    fn title_can_start_with_dual_p1_buttons() {
+        let mut game = Game::new();
+        game.update(InputState {
+            p1_up: true,
+            p1_down: true,
+            ..Default::default()
+        });
+        assert!(matches!(game.state(), GameState::Serving { .. }));
+    }
+
+    #[test]
+    fn ball_bounces_off_top_and_bottom_walls() {
+        let mut game = Game::new();
+        game.state = GameState::Playing;
+        game.ball_x_fp = 64 * FP_SCALE;
+        game.ball_y_fp = (PLAY_TOP + 1) * FP_SCALE;
+        game.ball_vx_fp = BALL_BASE_VX_FP;
+        game.ball_vy_fp = -32;
+
+        game.update(InputState::default());
+        assert!(
+            game.ball_vy_fp > 0,
+            "ball should bounce downward off top wall"
+        );
+        assert_eq!(game.ball_pos().1, PLAY_TOP);
+
+        game.ball_y_fp = (PLAY_BOTTOM - BALL_SIZE - 1) * FP_SCALE;
+        game.ball_vy_fp = 32;
+        game.update(InputState::default());
+        assert!(
+            game.ball_vy_fp < 0,
+            "ball should bounce upward off bottom wall"
+        );
+        assert_eq!(game.ball_pos().1, PLAY_BOTTOM - BALL_SIZE);
+    }
+
+    #[test]
+    fn paddle_collision_reverses_ball_accelerates_and_deflects() {
+        let mut game = Game::new();
+        game.mode = GameMode::TwoPlayer;
+        game.state = GameState::Playing;
+        game.left_paddle_y_fp = 24 * FP_SCALE;
+        // Approach left paddle near its bottom edge
+        game.ball_x_fp = (LEFT_PADDLE_X + PADDLE_WIDTH + 1) * FP_SCALE;
+        game.ball_y_fp = 34 * FP_SCALE;
+        game.ball_vx_fp = -BALL_BASE_VX_FP;
+        game.ball_vy_fp = 0;
+
+        game.update(InputState::default());
+        assert_eq!(game.ball_vx_fp, BALL_BASE_VX_FP + BALL_RALLY_ACCEL_FP);
+        assert!(
+            game.ball_vy_fp > 0,
+            "hitting lower half of paddle should deflect ball downward"
+        );
+    }
+
+    #[test]
+    fn speed_is_capped_after_long_rally() {
+        let mut game = Game::new();
+        game.ball_vx_fp = -BALL_MAX_VX_FP;
+        game.bounce_off_paddle(20 * FP_SCALE, true);
+        assert_eq!(game.ball_vx_fp, BALL_MAX_VX_FP);
+    }
+
+    #[test]
+    fn scoring_reaches_game_over_and_returns_to_title() {
+        let mut game = Game::new();
+        game.mode = GameMode::OnePlayerAi;
+        game.state = GameState::Playing;
+        game.left_score = WINNING_SCORE - 1;
+        game.ball_x_fp = (SCREEN_WIDTH - 1) * FP_SCALE;
+        game.ball_vx_fp = BALL_BASE_VX_FP;
+
+        game.update(InputState::default());
+        assert_eq!(game.left_score(), WINNING_SCORE);
+        assert_eq!(
+            game.state(),
+            GameState::GameOver {
+                winner: Winner::Player1,
+                lockout_frames: GAME_OVER_LOCKOUT_FRAMES
+            }
+        );
+
+        // Pressing a button during lockout should not exit GameOver
+        game.update(InputState {
+            p1_up: true,
+            ..Default::default()
+        });
+        assert!(matches!(game.state(), GameState::GameOver { .. }));
+
+        // Wait out lockout frames
+        for _ in 0..GAME_OVER_LOCKOUT_FRAMES {
+            game.update(InputState::default());
+        }
+        // Clean button press returns to Title
+        game.update(InputState {
+            p1_up: true,
+            ..Default::default()
+        });
+        assert_eq!(game.state(), GameState::Title);
+    }
+
+    #[test]
+    fn ai_tracks_incoming_ball_within_bounds() {
+        let mut game = Game::new();
+        game.update(InputState {
+            p2_up: true,
+            ..Default::default()
+        });
+        advance_until_playing(&mut game);
+
+        game.ball_x_fp = 64 * FP_SCALE;
+        game.ball_y_fp = (PLAY_TOP + 2) * FP_SCALE;
+        game.ball_vx_fp = BALL_BASE_VX_FP;
+        game.ball_vy_fp = 0;
+
+        let initial_ai_y = game.right_paddle_y();
+        for _ in 0..10 {
+            game.update(InputState::default());
+            assert!(game.right_paddle_y() >= PLAY_TOP);
+            assert!(game.right_paddle_y() <= PLAY_BOTTOM - PADDLE_HEIGHT);
+        }
+        assert!(
+            game.right_paddle_y() < initial_ai_y,
+            "AI paddle should move up toward incoming high ball"
+        );
+    }
+}

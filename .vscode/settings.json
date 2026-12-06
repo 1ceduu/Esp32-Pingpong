@@ -1,0 +1,12 @@
+{
+  "rust-analyzer.linkedProjects": [
+    "pong-core/Cargo.toml",
+    "firmware/Cargo.toml"
+  ],
+  "rust-analyzer.cargo.allTargets": false,
+  "rust-analyzer.check.command": "check",
+  "editor.formatOnSave": true,
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer"
+  }
+}

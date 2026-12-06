@@ -1,0 +1,8 @@
+[package]
+name = "pong-core"
+version = "0.1.0"
+edition = "2021"
+description = "Hardware-independent no_std Ping Pong engine and embedded-graphics renderer for 128x64 OLED displays"
+
+[dependencies]
+embedded-graphics = "0.8"

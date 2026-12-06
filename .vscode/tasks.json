@@ -1,0 +1,64 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "pong-core: Run Tests",
+      "type": "shell",
+      "command": "cargo test",
+      "options": {
+        "cwd": "${workspaceFolder}/pong-core"
+      },
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "pong-core: Format & Clippy",
+      "type": "shell",
+      "command": "cargo fmt --check && cargo clippy --all-targets -- -D warnings",
+      "windows": {
+        "command": "cargo fmt --check; if ($LASTEXITCODE -eq 0) { cargo clippy --all-targets -- -D warnings }"
+      },
+      "options": {
+        "cwd": "${workspaceFolder}/pong-core"
+      },
+      "group": "test",
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "firmware: Build ESP32 (Release)",
+      "type": "shell",
+      "command": "cargo build --release",
+      "windows": {
+        "command": "if (Test-Path \"$env:USERPROFILE\\export-esp.ps1\") { . \"$env:USERPROFILE\\export-esp.ps1\" }; cargo build --release"
+      },
+      "options": {
+        "cwd": "${workspaceFolder}/firmware"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "firmware: Flash & Monitor ESP32",
+      "type": "shell",
+      "command": "cargo run --release",
+      "windows": {
+        "command": "if (Test-Path \"$env:USERPROFILE\\export-esp.ps1\") { . \"$env:USERPROFILE\\export-esp.ps1\" }; cargo run --release"
+      },
+      "options": {
+        "cwd": "${workspaceFolder}/firmware"
+      },
+      "group": "build",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      },
+      "problemMatcher": "$rustc"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+[wokwi]
+version = 1
+firmware = "target/xtensa-esp32-none-elf/release/esp32-pingpong"
+elf = "target/xtensa-esp32-none-elf/release/esp32-pingpong"

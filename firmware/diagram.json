@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "author": "ESP32 Ping Pong",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-esp32-devkit-c-v4",
+      "id": "esp",
+      "top": 0,
+      "left": 0,
+      "attrs": {}
+    },
+    {
+      "type": "board-ssd1306",
+      "id": "oled1",
+      "top": -140,
+      "left": 140,
+      "attrs": {
+        "i2cAddress": "0x3c"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn_p1_up",
+      "top": -20,
+      "left": -150,
+      "attrs": {
+        "color": "green",
+        "label": "P1 UP (GPIO32)"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn_p1_down",
+      "top": 50,
+      "left": -150,
+      "attrs": {
+        "color": "yellow",
+        "label": "P1 DN (GPIO33)"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn_p2_up",
+      "top": 120,
+      "left": -150,
+      "attrs": {
+        "color": "blue",
+        "label": "P2 UP (GPIO25)"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn_p2_down",
+      "top": 190,
+      "left": -150,
+      "attrs": {
+        "color": "red",
+        "label": "P2 DN (GPIO26)"
+      }
+    }
+  ],
+  "connections": [
+    [ "esp:TX", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX", "$serialMonitor:TX", "", [] ],
+    [ "oled1:VCC", "esp:3V3", "red", [] ],
+    [ "oled1:GND", "esp:GND.1", "black", [] ],
+    [ "oled1:SDA", "esp:21", "cyan", [] ],
+    [ "oled1:SCL", "esp:22", "purple", [] ],
+    [ "btn_p1_up:1.r", "esp:32", "green", [] ],
+    [ "btn_p1_up:2.r", "esp:GND.2", "black", [] ],
+    [ "btn_p1_down:1.r", "esp:33", "gold", [] ],
+    [ "btn_p1_down:2.r", "esp:GND.2", "black", [] ],
+    [ "btn_p2_up:1.r", "esp:25", "blue", [] ],
+    [ "btn_p2_up:2.r", "esp:GND.2", "black", [] ],
+    [ "btn_p2_down:1.r", "esp:26", "red", [] ],
+    [ "btn_p2_down:2.r", "esp:GND.2", "black", [] ]
+  ],
+  "dependencies": {}
+}
